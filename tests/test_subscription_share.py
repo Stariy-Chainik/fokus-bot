@@ -72,8 +72,8 @@ def test_admin_salaries_and_profit_use_share(monkeypatch):
                                            price_full=6000))
     dp["student_repo"].items.append(mk_student("STU-0003", "Сидорова Аня"))
     dp["student_group_repo"].rows += [StudentGroup("STU-0003", "GRP-0021"), StudentGroup("STU-0002", "GRP-0021")]
-    ym = "2026-12"                       # месяц без других занятий из make_api
-    dp["lesson_repo"].items.append(_grp("LES-50", f"{ym}-01", "GRP-0021", teacher))
+    ym = "2026-12"
+    dp["lesson_repo"].items[:] = [_grp("LES-50", f"{ym}-01", "GRP-0021", teacher)]
     monkeypatch.setattr(settings, "subscription_share_groups", "GRP-0021:30:2026-10")
     rows = {t["id"]: t for t in _call(app, "GET", f"/api/admin/salaries?ym={ym}")[1]["teachers"]}
     assert rows["TCH-0001"]["accrued"] == 3600 and rows["TCH-0001"]["lessons"] == 1     # 30 % × 2 × 6000

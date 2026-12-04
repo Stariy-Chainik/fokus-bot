@@ -8,12 +8,13 @@ from bot.api.teacher import register_teacher_api
 from bot.models.enums import GroupBillingMode, LessonType, PaymentStatus
 from bot.services.subscription_recalculation import SubscriptionRecalculations
 from tests.fakes import mk_group, mk_lesson, mk_payment, mk_student
-from tests.test_admin_api import YM, _call, make_api
+from tests.test_admin_api import _call, make_api
 from tests.test_teacher_api import TEACHER_TG, _call as call_teacher
 
 
 RECALC = "/api/admin/recalculation/STU-0001"
 SEARCH = "/api/admin/recalculation/search"
+YM = "2026-11"
 CERTIFICATE = {"ym": YM, "groupId": "GRP-0025", "start": "2026-10-23", "end": "2026-11-02", "missed": 3}
 
 
