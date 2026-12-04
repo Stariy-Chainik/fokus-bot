@@ -297,29 +297,23 @@ async def _cache_warmer(dp: Dispatcher, interval_sec: int = 240) -> None:
     который при живом кеше ничего не перечитывает, — в итоге сводка админа всё равно
     ходила в Google за очередью решений, заявками, расходами и users на каждом открытии.
     """
-    sem = asyncio.Semaphore(_WARM_PARALLEL)
-
-    async def one(key: str) -> bool:
-        repo = dp.workflow_data.get(key)
-        if repo is None:
-            return True
-        async with sem:
-            try:
-                await repo.refresh()
-                return True
-            except Exception as exc:                     # прогрев не критичен
-                logger.warning("Прогрев кеша %s: %s", key, exc)
-                bg_health.mark_err("cache_warmer", exc)
-                return False
+    from bot.repositories.base import BaseRepository
 
     while True:
         t0 = time.monotonic()
-        # по несколько листов сразу: после рестарта кеш готов за ~5 с, а не за 14–42 (14.10.2026);
-        # больше 4 параллельно не надо — упрёмся в минутную квоту Google на чтение
-        results = await asyncio.gather(*(one(key) for key in _WARM_REPOS))
-        if all(results):
+        repos = [dp.workflow_data[key] for key in _WARM_REPOS if key in dp.workflow_data]
+        # Один values:batchGet вместо 25 запросов. При сбое — обычное чтение с retry,
+        # не более четырёх листов сразу; single-flight и защита записей остаются в репо.
+        results = await BaseRepository.refresh_many(repos, parallel=_WARM_PARALLEL)
+        errors = [(name, exc) for name, exc in results.items() if exc is not None]
+        for name, exc in errors:
+            logger.warning("Прогрев кеша %s: %s", name, exc)
+        if errors:
+            # Ошибка считается на цикл, а не на лист: порог алерта — три цикла подряд.
+            bg_health.mark_err("cache_warmer", errors[0][1])
+        else:
             bg_health.mark_ok("cache_warmer")
-        logger.info("Прогрев кеша: %d листов за %.1f с", len(_WARM_REPOS), time.monotonic() - t0)
+        logger.info("Прогрев кеша: %d/%d листов за %.1f с", len(results) - len(errors), len(results), time.monotonic() - t0)
         await asyncio.sleep(interval_sec)
 
 

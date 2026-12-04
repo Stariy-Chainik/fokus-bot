@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from datetime import date, datetime, timezone
 
+import pytest
 from aiogram.types import Chat, Message, User
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from bot.services import receipt_check as rc
+from bot.services import schedule_ai
 from bot.services.schedule_ai import looks_like_schedule, validate_ai_schedule
 from bot.services.schedule_pilot import SchedulePilot, SchedulePilots, Slot
 from config.settings import settings
@@ -217,8 +223,6 @@ def test_receipt_check_prefers_openai_over_claude(monkeypatch):
 
 
 def test_schedule_ai_routes_aq_key_to_gemini_native(monkeypatch):
-    from bot.services import schedule_ai
-
     seen: list[tuple[str, str]] = []
 
     async def fake_gemini(api_key: str, model: str, user_prompt: str):
@@ -243,3 +247,67 @@ def test_schedule_ai_routes_aq_key_to_gemini_native(monkeypatch):
     ))
     assert seen == [("AQ.fake-ai-studio-key", "gemini-flash-lite-latest")]
     assert "TCH-0005" in res and date(2026, 11, 23) in res["TCH-0005"]
+
+
+def test_gemini_schedule_recovers_after_service_unavailable_and_timeout(monkeypatch, caplog):
+    models = schedule_ai._GEMINI_SCHEDULE_FALLBACKS
+    seen: list[str] = []
+    answer = {"is_schedule": False, "schedules": []}
+
+    async def run():
+        release_timeout = asyncio.Event()
+
+        async def handler(request):
+            candidate = request.match_info["model"]
+            seen.append(candidate)
+            if candidate == models[1]:
+                await release_timeout.wait()
+            if len(seen) <= len(models):
+                return web.Response(status=503, text="private provider response")
+            return web.json_response({"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]})
+
+        app = web.Application()
+        app.router.add_post("/{model}", handler)
+        async with TestServer(app) as server:
+            monkeypatch.setattr(schedule_ai, "_GEMINI_API_URL", f"{server.make_url('/')}{{model}}")
+            monkeypatch.setattr(schedule_ai, "_GEMINI_MODEL_TIMEOUT", 0.3)
+            monkeypatch.setattr(schedule_ai, "_GEMINI_RETRY_DELAY", 0)
+            try:
+                return await schedule_ai._call_gemini_native("secret-test-key", models[0], "private schedule")
+            finally:
+                release_timeout.set()
+
+    with caplog.at_level(logging.INFO, logger=schedule_ai.__name__):
+        assert asyncio.run(run()) == answer
+    assert seen == [*models, models[0]]
+    for candidate, reason in zip(models, ("HTTP 503", "TimeoutError", "HTTP 503"), strict=True):
+        assert f"{candidate}: {reason}" in caplog.text
+    assert "secret-test-key" not in caplog.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected_attempts"),
+    [((401,), (0,)), ((404, 429, 404), (0, 1, 2)), ((503, 503, 503, 503), (0, 1, 2, 0))],
+)
+def test_gemini_schedule_retries_only_transient_errors_once(monkeypatch, statuses, expected_attempts):
+    models = schedule_ai._GEMINI_SCHEDULE_FALLBACKS
+    seen: list[str] = []
+
+    async def handler(request):
+        seen.append(request.match_info["model"])
+        return web.Response(status=statuses[len(seen) - 1], text="private provider response")
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/{model}", handler)
+        async with TestServer(app) as server:
+            monkeypatch.setattr(schedule_ai, "_GEMINI_API_URL", f"{server.make_url('/')}{{model}}")
+            monkeypatch.setattr(schedule_ai, "_GEMINI_RETRY_DELAY", 0)
+            with pytest.raises(RuntimeError, match=f"HTTP {statuses[-1]}") as error:
+                await schedule_ai._call_gemini_native("secret-test-key", models[0], "private schedule")
+            assert "private" not in str(error.value)
+            assert "secret-test-key" not in str(error.value)
+
+    asyncio.run(run())
+    assert seen == [models[i] for i in expected_attempts]

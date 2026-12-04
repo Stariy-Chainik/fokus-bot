@@ -22,6 +22,7 @@ Fokus-bot deployed directly over SSH from the user's local machine to a Hetzner 
 
 **Deploy flow**
 - `./scripts/deploy.sh` from local — rsync to `$HOST:/opt/fokus-bot/`, then `ssh $HOST systemctl restart fokus-bot`, prints last 20 journal lines.
+- For a scoped release, pass `--file=bot/path.py` for each changed runtime file. This mode copies only those tracked files and preserves other files on the server.
 - `$HOST` inside deploy.sh = `root@178.104.240.252` (updated 2026-04-22).
 - Secrets live in `/opt/fokus-bot/.env` on the server (not in git). Google service-account creds are inline in `.env` as `GOOGLE_CREDENTIALS_JSON` — no separate credentials.json file.
 - Logs: `journalctl -u fokus-bot -n 50 --no-pager` or `journalctl -u fokus-bot -f`.

@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -235,6 +236,10 @@ _GEMINI_SCHEDULE_SCHEMA: dict[str, Any] = {
 
 _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 _GEMINI_SCHEDULE_FALLBACKS = ("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash")
+_GEMINI_MODEL_TIMEOUT = 18.0
+_GEMINI_TOTAL_TIMEOUT = 75.0
+_GEMINI_RETRY_DELAY = 2.0
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503, 504})
 
 
 def _effective_schedule_model(api_key: str) -> str:
@@ -245,8 +250,6 @@ def _effective_schedule_model(api_key: str) -> str:
 
 
 async def _call_gemini_native(api_key: str, model: str, user_prompt: str) -> dict[str, Any]:
-    import asyncio
-
     import aiohttp
 
     candidates = list(dict.fromkeys([model, *_GEMINI_SCHEDULE_FALLBACKS]))
@@ -260,30 +263,56 @@ async def _call_gemini_native(api_key: str, model: str, user_prompt: str) -> dic
             "maxOutputTokens": 2048,
         },
     }
-    last_err = ""
+    failures: list[str] = []
+    retry_candidate: str | None = None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _GEMINI_TOTAL_TIMEOUT
     async with aiohttp.ClientSession() as session:
-        for idx, candidate in enumerate(candidates):
+        for idx in range(len(candidates) + 1):
+            if idx == len(candidates):
+                if retry_candidate is None or deadline - loop.time() <= _GEMINI_RETRY_DELAY:
+                    break
+                await asyncio.sleep(_GEMINI_RETRY_DELAY)
+                candidate = retry_candidate
+            else:
+                candidate = candidates[idx]
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+
             url = _GEMINI_API_URL.format(model=candidate)
+            retryable = fallback = False
             try:
-                async with session.post(
-                    url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=12),
-                ) as resp:
-                    if resp.status in (404, 429, 503) and idx + 1 < len(candidates):
-                        last_err = f"{candidate}: HTTP {resp.status}"
-                        continue
-                    if resp.status >= 400:
-                        body = (await resp.text())[:300]
-                        raise RuntimeError(f"Gemini schedule parse ({candidate}) HTTP {resp.status}: {body}")
-                    result = await resp.json()
-                    parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-                    content = next((p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")), "")
-                    return json.loads(content) if content else {}
-            except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
-                last_err = f"{candidate}: {type(exc).__name__}"
-                if idx + 1 < len(candidates):
-                    continue
-                raise RuntimeError(f"Gemini schedule parse failed ({last_err})") from exc
-    raise RuntimeError(f"Gemini schedule parse unavailable ({last_err})")
+                async with asyncio.timeout(min(_GEMINI_MODEL_TIMEOUT, remaining)):
+                    async with session.post(url, headers=headers, json=payload) as resp:
+                        resp.raise_for_status()
+                        result = await resp.json()
+                parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                content = next((p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")), "")
+                return json.loads(content) if content else {}
+            except aiohttp.ContentTypeError as exc:
+                reason = type(exc).__name__
+            except aiohttp.ClientResponseError as exc:
+                reason = f"HTTP {exc.status}"
+                retryable = exc.status in _GEMINI_RETRY_STATUSES
+                # Смена модели помогает при 404/429. Повторять запрос с исчерпанной квотой не нужно.
+                fallback = retryable or exc.status in (404, 429)
+            except (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch) as exc:
+                reason = type(exc).__name__
+            except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as exc:
+                reason = type(exc).__name__
+                retryable = fallback = True
+            except (aiohttp.ClientError, ValueError, TypeError, AttributeError) as exc:
+                reason = type(exc).__name__
+
+            failure = f"{candidate}: {reason}"
+            failures.append(failure)
+            logger.info("Gemini schedule attempt failed (%s)", failure)
+            if not fallback:
+                break
+            if retryable and retry_candidate is None:
+                retry_candidate = candidate
+    raise RuntimeError(f"Gemini schedule parse failed ({'; '.join(failures) or 'time budget exhausted'})")
 
 
 async def _call_openai_compat(api_key: str, model: str, user_prompt: str) -> dict[str, Any]:
@@ -307,8 +336,7 @@ async def _call_openai_compat(api_key: str, model: str, user_prompt: str) -> dic
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         async with session.post(url, headers=headers, json=payload) as resp:
             if resp.status >= 400:
-                body = (await resp.text())[:300]
-                raise RuntimeError(f"OpenAI schedule parse HTTP {resp.status}: {body}")
+                raise RuntimeError(f"OpenAI schedule parse HTTP {resp.status}")
             result = await resp.json()
     message = (result.get("choices") or [{}])[0].get("message") or {}
     if message.get("refusal"):

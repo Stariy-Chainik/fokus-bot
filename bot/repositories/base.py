@@ -331,6 +331,73 @@ class BaseRepository:
         """
         await self._load()
 
+    @classmethod
+    async def refresh_many(
+        cls, repos: list[BaseRepository], *, parallel: int = 4,
+    ) -> dict[str, BaseException | None]:
+        """Обновить кеши одним batchGet на клиент, сохранив single-flight каждого листа.
+
+        Задачи резервируются до первого await: запрос экрана присоединится к тому же
+        чтению. Уже идущее чтение не дублируется, а запись во время batchGet приводит
+        к обычной безопасной перечитке только изменённого листа.
+        """
+        loop = asyncio.get_running_loop()
+        fallback_sem = asyncio.Semaphore(parallel)
+        tasks: dict[str, asyncio.Task] = {}
+        groups: dict[SheetsClient, list[BaseRepository]] = {}
+        seen: set[str] = set()
+        for repo in repos:
+            name = repo._sheet_name
+            if name in seen:
+                continue
+            seen.add(name)
+            task = cls._inflight.get(name)
+            if task is not None and not task.done() and task.get_loop() is loop:
+                tasks[name] = task
+            else:
+                groups.setdefault(repo._client, []).append(repo)
+        for client, group in groups.items():
+            names = [repo._sheet_name for repo in group]
+            epochs = {name: cls._writes.get(name, 0) for name in names}
+            batch = loop.create_task(asyncio.to_thread(_with_retry, client.get_all_records_batch, names))
+            for repo in group:
+                name = repo._sheet_name
+                task = loop.create_task(repo._read_batch_into_cache(batch, epochs[name], fallback_sem))
+                cls._inflight[name] = task
+                tasks[name] = task
+
+                def forget(t, name=name):
+                    if cls._inflight.get(name) is t:
+                        cls._inflight.pop(name, None)
+                task.add_done_callback(forget)
+        results = await asyncio.gather(*(asyncio.shield(task) for task in tasks.values()), return_exceptions=True)
+        return {name: value if isinstance(value, BaseException) else None
+                for name, value in zip(tasks, results, strict=True)}
+
+    async def _read_batch_into_cache(
+        self, batch: asyncio.Task, epoch: int, fallback_sem: asyncio.Semaphore,
+    ) -> list[dict[str, Any]]:
+        name = self._sheet_name
+        try:
+            results = await asyncio.shield(batch)
+        except Exception as exc:
+            if isinstance(exc, gspread.exceptions.APIError) and exc.response.status_code == 429:
+                # Retry уже исчерпан; 25 отдельных запросов в то же окно только
+                # усугубят квоту. Старый кеш остаётся, следующий цикл повторит batch.
+                raise
+            logger.warning("Пакетный прогрев %s недоступен, читаю отдельно: %s", name, exc)
+            async with fallback_sem:
+                return await self._read_into_cache()
+        records = results[name]
+        if isinstance(records, Exception):
+            raise records
+        if BaseRepository._writes.get(name, 0) != epoch:
+            async with fallback_sem:
+                return await self._read_into_cache()
+        self._bump()
+        BaseRepository._cache[name] = (records, time.monotonic())
+        return records
+
     async def _load(self) -> list[dict[str, Any]]:
         """Прочитать лист в кеш. Одно чтение на всех: если лист уже читается — ждём его (single-flight)."""
         name = self._sheet_name

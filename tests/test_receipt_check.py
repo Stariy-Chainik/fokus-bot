@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -48,7 +49,8 @@ class _Bot:
 @pytest.fixture()
 def env(monkeypatch):
     monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
-    for store in (rc._deps, rc._locks, rc._tasks):
+    monkeypatch.setattr(settings, "openai_api_key", "")
+    for store in (rc._deps, rc._locks, rc._tasks, rc._scheduled):
         store.clear()
     repo, bot = PendingRepoFake(), _Bot()
     rc.setup(bot, repo, _Users())
@@ -174,6 +176,121 @@ def test_decided_request_is_not_checked(env):
 
     a = asyncio.run(main())
     assert a.receipt_check == "" and env.bot.sent == [] and env.calls == []
+
+
+def test_transient_provider_failure_retries_group_once(env, monkeypatch):
+    monkeypatch.setattr(rc, "_RETRY_DELAY_SEC", 0)
+    calls = []
+
+    async def recognize(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise rc._ReceiptProviderError("Gemini: HTTP 503", retryable=True)
+        return rc.ReceiptInfo(5000)
+
+    monkeypatch.setattr(rc, "_recognizer", recognize)
+
+    async def main():
+        a = await _add(env.repo, "2026-09", 3400)
+        b = await _add(env.repo, "2026-10", 4250)
+        rc.schedule(a, delay=0)
+        rc.schedule(a, delay=0)
+        assert len(rc._tasks) == 1
+        await _settle()
+        return a, b
+
+    a, b = asyncio.run(main())
+    assert len(calls) == 2
+    assert a.receipt_check == b.receipt_check == "diff:5000:g"
+    assert [chat for chat, *_ in env.bot.sent] == ADMINS
+
+
+@pytest.mark.parametrize("finalized", ["decided", "new_file", "provider_still_down"])
+def test_transient_provider_failure_keeps_manual_review(env, monkeypatch, caplog, finalized):
+    monkeypatch.setattr(rc, "_RETRY_DELAY_SEC", 0)
+    calls = []
+
+    async def main():
+        a = await _add(env.repo, "2026-10", 7650)
+
+        async def recognize(*args):
+            calls.append(args)
+            if finalized == "decided":
+                await env.repo.claim(a.action_id, "done", 1)
+            elif finalized == "new_file":
+                a.file_id = "replacement-file"
+            raise rc._ReceiptProviderError("Gemini: HTTP 503", retryable=True)
+
+        monkeypatch.setattr(rc, "_recognizer", recognize)
+        rc.schedule(a, delay=0)
+        await _settle()
+        return a
+
+    a = asyncio.run(main())
+    assert a.receipt_check == "" and env.bot.sent == []
+    assert a.status == ("done" if finalized == "decided" else OPEN)
+    assert len(calls) == (2 if finalized == "provider_still_down" else 1)
+    assert ("HTTP 503" in caplog.text) == (finalized == "provider_still_down")
+
+
+@pytest.fixture()
+def fake_gemini(monkeypatch):
+    import aiohttp
+
+    monkeypatch.setattr(settings, "openai_api_key", "AQ.test")
+    monkeypatch.setattr(settings, "openai_receipt_model", "gemini-flash-latest")
+    attempted = []
+
+    def mock(*statuses):
+        outcomes = iter(statuses)
+
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                pass
+
+            @asynccontextmanager
+            async def post(self, url, **kwargs):
+                attempted.append(url.split("/models/")[1].split(":")[0])
+                status = next(outcomes)
+                if status is None:
+                    await asyncio.Future()
+
+                async def response():
+                    content = '{"is_receipt":true,"amount":7650,"date":"","confidence":"high"}'
+                    return {"candidates": [{"content": {"parts": [{"text": content}]}}]}
+
+                yield SimpleNamespace(status=status, json=response)
+
+        monkeypatch.setattr(aiohttp, "ClientSession", Session)
+        return attempted
+
+    return mock
+
+
+def test_gemini_falls_back_after_timeout_and_503(fake_gemini, monkeypatch):
+    attempted = fake_gemini(None, 503, 200)
+    monkeypatch.setattr(rc, "_GEMINI_MODEL_TIMEOUT_SEC", 0.01)
+    info = asyncio.run(rc.recognize_gemini(b"synthetic-image", "image/jpeg"))
+    assert info == rc.ReceiptInfo(7650)
+    assert attempted == list(rc._GEMINI_RECEIPT_FALLBACKS)
+
+
+def test_gemini_times_out_whole_request_even_if_model_budget_remains(fake_gemini, monkeypatch):
+    attempted = fake_gemini(None, 200)
+    monkeypatch.setattr(rc, "_GEMINI_TOTAL_TIMEOUT_SEC", 0.01)
+    with pytest.raises(rc._ReceiptProviderError, match="общий лимит") as error:
+        asyncio.run(rc.recognize_gemini(b"synthetic-image", "image/jpeg"))
+    assert error.value.retryable and attempted == [rc._GEMINI_RECEIPT_FALLBACKS[0]]
+
+
+def test_gemini_does_not_retry_authentication_failure(fake_gemini):
+    attempted = fake_gemini(401)
+    with pytest.raises(rc._ReceiptProviderError, match="HTTP 401") as error:
+        asyncio.run(rc.recognize_gemini(b"synthetic-image", "image/jpeg"))
+    assert not error.value.retryable and attempted == [rc._GEMINI_RECEIPT_FALLBACKS[0]]
 
 
 def test_disabled_without_api_key(env, monkeypatch):

@@ -181,11 +181,11 @@ def test_sheets_client_initializes_once_under_parallel_threads(monkeypatch):
     cnt_lock = threading.Lock()
 
     class FakeSpreadsheet:
-        def worksheet(self, name):
+        def worksheets(self):
             time.sleep(0.05)
             with cnt_lock:
                 counts["ws"] += 1
-            return SimpleNamespace(title=name)
+            return [SimpleNamespace(title="groups")]
 
     class FakeGspreadClient:
         def open_by_key(self, key):

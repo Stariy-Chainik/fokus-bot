@@ -1,8 +1,8 @@
 """Сверка суммы в чеке с заявкой родителя (решение владельца 06.11.2026).
 
 Случай Мазилиной: родитель прислал чек на 4250 ₽, бот подставил остаток по счёту 7650 ₽, и педагог зачёл 7650.
-Теперь чек читает Claude: файл лежит в Telegram (`pending_actions.file_id` — так приходят чеки из Telegram, кабинета
-и MAX), фоном скачиваем его, получаем сумму перевода и сравниваем с заявкой.
+Файл лежит в Telegram (`pending_actions.file_id` — так приходят чеки из Telegram, кабинета и MAX).
+Фоном скачиваем его, получаем сумму перевода через настроенный AI API и сравниваем с заявкой.
 
 - совпала — в `pending_actions.receipt_check` пишем `ok:<сумма>` и молчим (сообщений нет, решение владельца);
 - не совпала — `diff:<сумма>`, администраторам и педагогам, которые решают заявку, сообщение с кнопкой
@@ -11,7 +11,7 @@
 
 Чек за несколько месяцев («Оплатить всё») — несколько заявок одного ученика за пару минут: сумма чека сверяется
 с их суммой, пометка `…:g`. Проверка ждёт `DELAY_SEC`, чтобы соседние заявки успели записаться, и идёт под замком
-ученика: повторные постановки того же чека выходят сразу, увидев пометку. Без `ANTHROPIC_API_KEY` выключено.
+ученика: повторные постановки того же чека выходят сразу, увидев пометку.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
@@ -34,6 +35,7 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 
 _deps: dict = {}
 _tasks: set = set()
+_scheduled: set[tuple[str, str]] = set()
 _locks: dict[str, asyncio.Lock] = {}
 _client = None
 
@@ -45,6 +47,21 @@ class ReceiptInfo:
 
 
 Recognizer = Callable[[bytes, str], Awaitable[Optional[ReceiptInfo]]]
+
+
+class _ReceiptProviderError(RuntimeError):
+    """Безопасное для журнала описание сбоя распознавания."""
+
+    def __init__(self, detail: str, *, retryable: bool = False) -> None:
+        super().__init__(detail)
+        self.retryable = retryable
+
+
+def _failure_detail(exc: Exception) -> str:
+    if isinstance(exc, _ReceiptProviderError):
+        return str(exc)
+    status = getattr(exc, "status_code", None)
+    return type(exc).__name__ + (f" (HTTP {status})" if type(status) is int else "")
 
 
 def setup(bot, pending_repo, user_repo) -> None:
@@ -62,10 +79,19 @@ def schedule(action, file_id: str = "", file_type: str = "", delay: float | None
     fid = file_id or action.file_id
     if not fid:
         return
+    key = (action.action_id, fid)
+    if key in _scheduled:
+        return
     task = asyncio.get_running_loop().create_task(
         _run(action.action_id, action.student_id, fid, DELAY_SEC if delay is None else delay))
     _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _scheduled.add(key)
+
+    def done(finished: asyncio.Task[None]) -> None:
+        _tasks.discard(finished)
+        _scheduled.discard(key)
+
+    task.add_done_callback(done)
 
 
 def _lock(student_id: str) -> asyncio.Lock:
@@ -82,35 +108,49 @@ async def _run(action_id: str, student_id: str, file_id: str, delay: float) -> N
     try:
         if delay:
             await asyncio.sleep(delay)
-        async with _lock(student_id):
-            pending = _deps["pending"]
-            open_actions = await pending.get_open()
-            action = next((a for a in open_actions if a.action_id == action_id), None)
-            if action is None or action.receipt_check:        # решена или уже сверена вместе с соседней
-                return
-            data, mime = await _download(file_id)
-            if data is None:
-                return
-            info = await _recognizer(data, mime)
-            group = _group(open_actions, action)
-            if info is None or not info.amount:
-                await pending.set_receipt_check(action.action_id, "unread")
-                return
-            amount = int(info.amount)
-            claimed = sum(a.amount for a in group)
-            grouped = len(group) > 1 and amount != action.amount
-            ok = amount == action.amount or (grouped and amount == claimed)
-            value = f"{'ok' if ok else 'diff'}:{amount}" + (":g" if grouped else "")
-            for a in (group if grouped else [action]):
-                if not a.receipt_check:
-                    await pending.set_receipt_check(a.action_id, value)
-                    a.receipt_check = value
-            logger.info("Сверка чека %s: в чеке %d ₽, в заявке %d ₽ — %s", action.action_id, amount,
-                        claimed if grouped else action.amount, "совпало" if ok else "РАСХОЖДЕНИЕ")
-            if not ok:
-                await _alert(action, group if grouped else [action], amount, info.date)
+        try:
+            await _check(action_id, student_id, file_id)
+        except _ReceiptProviderError as exc:
+            if not exc.retryable:
+                raise
+            logger.info("Сверка чека %s: повтор через %g с (%s)", action_id, _RETRY_DELAY_SEC, exc)
+            # Не держим замок в паузе: соседняя сверка или ручное решение могут завершить заявку.
+            await asyncio.sleep(_RETRY_DELAY_SEC)
+            await _check(action_id, student_id, file_id, retry=True)
     except Exception as exc:                        # сверка вспомогательная: заявка и кнопки живут без неё
-        logger.warning("Сверка чека %s не выполнена: %s", action_id, exc)
+        logger.warning("Сверка чека %s не выполнена: %s", action_id, _failure_detail(exc))
+
+
+async def _check(action_id: str, student_id: str, file_id: str, *, retry: bool = False) -> None:
+    async with _lock(student_id):
+        pending = _deps["pending"]
+        open_actions = await pending.get_open()
+        action = next((a for a in open_actions if a.action_id == action_id), None)
+        if action is None or action.receipt_check:        # решена или уже сверена вместе с соседней
+            return
+        if (action.file_id or retry) and action.file_id != file_id:
+            return                                       # не перечитываем заменённый/не сохранённый при повторе файл
+        data, mime = await _download(file_id)
+        if data is None:
+            return
+        info = await _recognizer(data, mime)
+        group = _group(open_actions, action)
+        if info is None or not info.amount:
+            await pending.set_receipt_check(action.action_id, "unread")
+            return
+        amount = int(info.amount)
+        claimed = sum(a.amount for a in group)
+        grouped = len(group) > 1 and amount != action.amount
+        ok = amount == action.amount or (grouped and amount == claimed)
+        value = f"{'ok' if ok else 'diff'}:{amount}" + (":g" if grouped else "")
+        for a in (group if grouped else [action]):
+            if not a.receipt_check:
+                await pending.set_receipt_check(a.action_id, value)
+                a.receipt_check = value
+        logger.info("Сверка чека %s: в чеке %d ₽, в заявке %d ₽ — %s", action.action_id, amount,
+                    claimed if grouped else action.amount, "совпало" if ok else "РАСХОЖДЕНИЕ")
+        if not ok:
+            await _alert(action, group if grouped else [action], amount, info.date)
 
 
 def _group(open_actions: list, action) -> list:
@@ -140,7 +180,7 @@ async def _download(file_id: str) -> tuple[Optional[bytes], str]:
         file = await bot.get_file(file_id)
         buf = await bot.download_file(file.file_path)
     except Exception as exc:
-        logger.warning("Сверка чека: не скачали файл: %s", exc)
+        logger.warning("Сверка чека: не скачали файл: %s", _failure_detail(exc))
         return None, ""
     data = buf.read() if hasattr(buf, "read") else bytes(buf)
     if not data or len(data) > MAX_FILE_BYTES:
@@ -205,6 +245,10 @@ _GEMINI_RECEIPT_SCHEMA: dict[str, Any] = {
 }
 _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 _GEMINI_RECEIPT_FALLBACKS = ("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.8-flash")
+_GEMINI_TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_GEMINI_MODEL_TIMEOUT_SEC = 16.0
+_GEMINI_TOTAL_TIMEOUT_SEC = 40.0
+_RETRY_DELAY_SEC = 8.0
 
 
 def _effective_receipt_model(api_key: str) -> str:
@@ -237,22 +281,41 @@ async def recognize_gemini(data: bytes, mime: str) -> Optional[ReceiptInfo]:
         },
     }
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
-    last_err = ""
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
-        for idx, candidate in enumerate(candidates):
-            url = _GEMINI_API_URL.format(model=candidate)
-            async with session.post(url, headers=headers, json=payload) as resp:
-                if resp.status in (404, 429, 503) and idx + 1 < len(candidates):
-                    last_err = f"{candidate}: HTTP {resp.status}"
+    errors = []
+    retryable = False
+    name = "модель"
+    try:
+        async with asyncio.timeout(_GEMINI_TOTAL_TIMEOUT_SEC), aiohttp.ClientSession() as session:
+            for candidate in candidates:
+                name = candidate if re.fullmatch(r"gemini-[a-zA-Z0-9._-]{1,60}", candidate) else "настроенная модель"
+                url = _GEMINI_API_URL.format(model=candidate)
+                try:
+                    async with asyncio.timeout(_GEMINI_MODEL_TIMEOUT_SEC), session.post(
+                        url, headers=headers, json=payload,
+                    ) as resp:
+                        if resp.status >= 400:
+                            detail = f"{name}: HTTP {resp.status}"
+                            if resp.status not in _GEMINI_TRANSIENT_STATUSES and resp.status != 404:
+                                raise _ReceiptProviderError(f"Gemini ({detail})")
+                            errors.append(detail)
+                            retryable |= resp.status in _GEMINI_TRANSIENT_STATUSES
+                            continue
+                        result = await resp.json()
+                except aiohttp.ClientSSLError as exc:
+                    raise _ReceiptProviderError(f"Gemini ({name}: {type(exc).__name__})") from None
+                except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as exc:
+                    errors.append(f"{name}: {type(exc).__name__}")
+                    retryable = True
                     continue
-                if resp.status >= 400:
-                    body = (await resp.text())[:300]
-                    raise RuntimeError(f"Gemini receipt check ({candidate}) HTTP {resp.status}: {body}")
-                result = await resp.json()
                 parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
                 text = next((p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")), "")
+                if errors:
+                    logger.info("Сверка чека: Gemini ответил через %s после %s", name, ", ".join(errors))
                 return _parse_receipt_json(json.loads(text)) if text else None
-    raise RuntimeError(f"Gemini receipt check unavailable ({last_err})")
+    except TimeoutError:
+        errors.append(f"{name}: исчерпан общий лимит ожидания")
+        retryable = True
+    raise _ReceiptProviderError(f"Gemini ({', '.join(errors)})", retryable=retryable)
 
 
 async def recognize_openai(data: bytes, mime: str) -> Optional[ReceiptInfo]:
@@ -287,8 +350,7 @@ async def recognize_openai(data: bytes, mime: str) -> Optional[ReceiptInfo]:
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
         async with session.post(url, headers=headers, json=payload) as resp:
             if resp.status >= 400:
-                body = (await resp.text())[:300]
-                raise RuntimeError(f"OpenAI receipt check HTTP {resp.status}: {body}")
+                raise _ReceiptProviderError(f"OpenAI: HTTP {resp.status}")
             result = await resp.json()
     message = (result.get("choices") or [{}])[0].get("message") or {}
     if message.get("refusal"):
