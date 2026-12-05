@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,8 +33,9 @@ def test_declaration_comes_before_use(name: str) -> None:
 def test_role_files_are_loaded_after_app() -> None:
     """Экраны ролей пишут в ACT/SCREENS из app.js — он должен подключаться первым."""
     html = (MINIAPP / "index.html").read_text(encoding="utf-8")
-    order = [m.group(1) for m in re.finditer(r'<script src="([a-z]+\.js)"></script>', html)]
-    assert order[0] == "app.js" and set(ROLE_FILES) <= set(order), order
+    order = re.search(r"var assets = (.*);", html)
+    assert order is not None
+    assert re.findall(r"'([a-z]+\.js)'", order.group(1)) == ["app.js", *ROLE_FILES]
 
 
 def test_screens_have_their_actions() -> None:
@@ -60,17 +63,17 @@ def test_page_does_not_block_on_foreign_hosts() -> None:
                                                         for f in re.findall(r"url\(([^)]+)\)", css))
 
 
-def test_bridge_is_refetched_when_cached_copy_is_broken() -> None:
-    """29.10.2026, родитель Виноградовой (iPhone): telegram-web-app.js оборвался на строке 509 и остался в кэше на неделю —
-    каждый запуск кончался «Нет доступа» (401 без подписи). Страница проверяет мост после загрузки и качает его заново
-    по адресу с меткой времени; без моста app.js показывает «Обновить», а не «Нет доступа»."""
-    html = (MINIAPP / "index.html").read_text(encoding="utf-8")
-    first = html.index('vendor/telegram-web-app.js')
-    retry = html.index("'?r=' + Date.now()")
-    assert first < retry and "window.Telegram && window.Telegram.WebApp" in html[first:retry]   # проверка после загрузки
-    assert "typeof window.WebApp !== 'undefined'" in html                                        # и для моста MAX
+def test_missing_launch_data_offers_reload() -> None:
+    """Если после повтора нет данных запуска Telegram или MAX, доступна кнопка ручного обновления."""
     app = (MINIAPP / "app.js").read_text(encoding="utf-8")
-    assert "if (!tg && !MAXAPP && !DEV && !DEV_MAX)" in app and "location.reload()" in app
+    assert "const missingLaunch = !tg && !MAXAPP && !DEV && !DEV_MAX" in app and "location.reload()" in app
+
+
+def test_miniapp_boot_retries_failed_assets_without_blocking_signed_max_launch() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the JavaScript loader")
+    subprocess.run([node, str(Path(__file__).with_name("miniapp_startup.cjs"))], check=True, timeout=5)
 
 
 def test_static_serves_fonts_and_vendor_with_cache() -> None:

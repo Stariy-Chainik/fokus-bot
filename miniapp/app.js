@@ -1,7 +1,6 @@
 /* Фокус · Mini App — кабинет администратора.
    Без сборки: один файл, данные только через /api/admin/* (суммы считает сервер). */
 'use strict';
-if (window.__bootTimer) clearTimeout(window.__bootTimer);   // сторож запуска из index.html: дошли до app.js
 
 /* ── Telegram ────────────────────────────────────────────────────────── */
 const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData !== undefined ? window.Telegram.WebApp : null;
@@ -19,9 +18,9 @@ const MAXAPP = (() => {
   if (!data) { try { const n = performance.getEntriesByType('navigation')[0]; data = n ? fromHash(new URL(n.name).hash) : ''; } catch (_) { data = ''; } }
   if (!data) { try { data = sessionStorage.getItem('WebAppData') || ''; } catch (_) { data = ''; } }
   if (!data && window.__isMax && window.__clientLog) window.__clientLog('max-no-data', 'MAX без данных запуска');
-  let back = null;
-  try { back = (w && w.BackButton) || null; } catch (_) { back = null; }
-  return data ? { initData: data, back } : null;
+  return data ? { initData: data, get back() {
+    try { return (window.WebApp && window.WebApp.BackButton) || null; } catch (_) { return null; }
+  } } : null;
 })();
 const DEV_MAX = new URLSearchParams(location.search).get('dev') === 'max';   // локально: заголовок devmax
 /* С какой кнопки бота MAX открыли приложение: «🏃 Открыть дневник» — athlete, «📱 Открыть кабинет» — parent.
@@ -223,7 +222,6 @@ async function checkFresh(force) {
   } catch (e) { /* офлайн — не мешаем */ }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkFresh(true); });
-checkFresh(true);
 function back() { if (state.stack.length > 1) { state.stack.pop(); render(); } }
 function root(n) { state.stack = [{ n, scroll: 0 }]; render(); }
 function refresh() { render(); }
@@ -1861,7 +1859,12 @@ const handleBack = () => { if (hasSheet()) { closeSheet(); return; } back(); };
 document.getElementById('back').addEventListener('click', handleBack);
 document.getElementById('refresh-btn').addEventListener('click', () => { haptic('light'); render(); checkFresh(true); });
 if (tg) { try { tg.BackButton.onClick(handleBack); } catch (_) { /* нет BackButton */ } }
-if (MAXAPP && MAXAPP.back) { try { MAXAPP.back.onClick(handleBack); } catch (_) { /* старый клиент MAX */ } }
+function bindMaxBack() {
+  if (!MAXAPP || !MAXAPP.back) return;
+  try { MAXAPP.back.onClick(handleBack); syncBackBtn(); } catch (_) { /* старый клиент MAX */ }
+}
+bindMaxBack();
+window.addEventListener('fokus-max-bridge', bindMaxBack, { once: true });
 
 ACT.switchRole = async ({ to }) => {
   const prev = ROLE; ROLE = to;
@@ -1869,13 +1872,31 @@ ACT.switchRole = async ({ to }) => {
   catch (e) { ROLE = prev; toast(errText(e), 'bad'); }
 };
 
-(async () => {
+function temporaryStartupError(e) {
+  return e instanceof TypeError || (e instanceof ApiError && (e.status === 0 || e.status === 408 || e.status >= 500));
+}
+async function loadStartupProfile() {
+  const load = async () => {
+    const profile = await api('/me');
+    if (!profile || typeof profile !== 'object') throw new ApiError(502, 'bad_response', null);
+    return profile;
+  };
+  try { return await load(); }
+  catch (e) {
+    if (!temporaryStartupError(e)) throw e;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return load();
+  }
+}
+
+window.__startCabinet = async () => {
+  checkFresh(true);
   // роль подбираем по доступу: администратор → педагог → родитель → спортсмен; в MAX — родитель → спортсмен
   let last = null;
   const maxRoles = MAX_START === 'athlete' ? ['athlete', 'parent'] : ['parent', 'athlete'];
   for (const role of MAXAPP || DEV_MAX ? maxRoles : ['admin', 'teacher', 'parent', 'athlete']) {
     ROLE = role;
-    try { state.me = await api('/me'); last = null; break; }
+    try { state.me = await (MAXAPP || DEV_MAX ? loadStartupProfile() : api('/me')); last = null; break; }
     catch (e) {
       last = e;
       // открыли «🏃 Открыть дневник», а дневник не привязан — сразу «Найдите себя», даже если это родитель
@@ -1906,12 +1927,14 @@ ACT.switchRole = async ({ to }) => {
     document.getElementById('tabs').innerHTML = '';
     // моста нет (скрипт Telegram/MAX не загрузился даже со второй попытки, см. index.html) — это не права, а сеть:
     // вместо «Нет доступа» просим открыть заново (29.10.2026, родитель Виноградовой)
-    if (!tg && !MAXAPP && !DEV && !DEV_MAX) {
-      if (window.__clientLog) window.__clientLog('no-bridge', 'кабинет без подписи: ' + (window.__bridgeRetried || 'мост не грузился'));
-      document.getElementById('content').innerHTML = `<div class="card pad" style="margin-top:20px"><div style="font-weight:800;font-size:16px">Кабинет не загрузился</div><div class="hint" style="margin-top:6px">Не удалось получить подпись ${window.__isMax ? 'MAX' : 'Telegram'} — обычно это плохая связь. Нажмите «Обновить» или закройте и откройте кабинет ещё раз.</div><button class="btn" id="bridgeReload" style="margin-top:12px">🔄 Обновить</button></div>`;
+    const missingLaunch = !tg && !MAXAPP && !DEV && !DEV_MAX;
+    if (missingLaunch || ((MAXAPP || DEV_MAX) && temporaryStartupError(e))) {
+      if (missingLaunch && window.__clientLog) window.__clientLog('no-bridge', 'кабинет без подписи: ' + (window.__bridgeRetried || 'мост не грузился'));
+      const hint = missingLaunch ? `Не удалось получить подпись ${window.__isMax ? 'MAX' : 'Telegram'} — обычно это плохая связь.` : errText(e);
+      document.getElementById('content').innerHTML = `<div class="card pad" style="margin-top:20px"><div style="font-weight:800;font-size:16px">Кабинет не загрузился</div><div class="hint" style="margin-top:6px">${esc(hint)} Нажмите «Обновить» или закройте и откройте кабинет ещё раз.</div><button class="btn" id="bridgeReload" style="margin-top:12px">🔄 Обновить</button></div>`;
       document.getElementById('bridgeReload').addEventListener('click', () => location.reload());
       return;
     }
     document.getElementById('content').innerHTML = `<div class="card pad" style="margin-top:20px"><div style="font-weight:800;font-size:16px">Нет доступа</div><div class="hint" style="margin-top:6px">${esc(errText(e))}</div></div>`;
   }
-})();
+};

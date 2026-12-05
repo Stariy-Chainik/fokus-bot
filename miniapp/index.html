@@ -21,18 +21,14 @@
   window.addEventListener('error', function (e) { send('error', e.message, e.filename, e.lineno); });
   window.addEventListener('unhandledrejection', function (e) { send('reject', e.reason && (e.reason.message || e.reason)); });
   window.__clientLog = send;
-  // сторож запуска: app.js снимает его первой строкой; не снял за 8 с — запуск завис (сеть, внешний файл)
+  // Сторож запуска: снимаем после того, как готовы приложение и экраны ролей.
   window.__bootTimer = setTimeout(function () {
     var got = [];
     try { got = performance.getEntriesByType('resource').map(function (r) { return r.name.split('/').pop(); }); } catch (_) { got = []; }
     send('slow-start', 'не запустился за 8 с; readyState=' + document.readyState + '; загружено: ' + got.join(','));
   }, 8000);
 })();</script>
-<script>/* Где открыт кабинет. Telegram передаёт #tgWebAppData, MAX — #WebAppData (а на Android и в web.max.ru —
-   в адресе первой загрузки или sessionStorage). Скрипт Telegram и шрифт — с нашего сервера (папки vendor/, fonts/):
-   telegram.org и fonts.googleapis.com без VPN в России могут не отвечать, а браузер ждёт их до таймаута —
-   кабинет в MAX открывался только с VPN (14.10.2026). Мост MAX — тоже своя копия (vendor/max-web-app.js):
-   st.max.ru на части сетей тоже не отвечал, и кабинет в MAX на Android висел на загрузке (14.10.2026, вечер). */
+<script id="miniapp-loader">/* Кабинет грузит мост и скрипты с этого же сервера, не блокируя разбор HTML. */
 (function () {
   var nav = '';
   try { var n = performance.getEntriesByType('navigation')[0]; nav = n ? new URL(n.name).hash : ''; } catch (_) { nav = ''; }
@@ -40,23 +36,103 @@
   var stored = false;
   try { stored = !!sessionStorage.getItem('WebAppData'); } catch (_) { stored = false; }
   var maxUa = / MAX\//.test(navigator.userAgent) || /(^|\.)max\.ru$/.test((document.referrer.split('/')[2] || ''));
-  window.__isMax = !isTg && (/(^#|&)WebAppData=/.test(location.hash) || /(^#|&)WebAppData=/.test(nav) || stored || maxUa);
-  document.write(window.__isMax ? '<script src="vendor/max-web-app.js"><\/script>'
-                                : '<script src="vendor/telegram-web-app.js"><\/script>');
+  var maxSigned = /(^#|&)WebAppData=[^&]+/.test(location.hash) || /(^#|&)WebAppData=[^&]+/.test(nav) || stored;
+  window.__isMax = !isTg && (maxSigned || maxUa);
+  var retryKey = 'fokusBootRetry';
+  var retryStamp = '';
+  try { retryStamp = sessionStorage.getItem(retryKey) || ''; } catch (_) { /* хранилище недоступно */ }
+  var bridgeFile = window.__isMax ? 'vendor/max-web-app.js' : 'vendor/telegram-web-app.js';
+  var devMode = new URLSearchParams(location.search).get('dev');
+  var maxRoles = (window.__isMax && devMode !== '1') || devMode === 'max';
+  var assets = ['app.js', ...(maxRoles ? [] : ['teacher.js']), 'parent.js', 'athlete.js'];
+  var maxReady = false;
+
+  function signalMaxReady() {
+    if (!window.__isMax || maxReady || !window.WebApp || !document.getElementById('content')) return;
+    maxReady = true;
+    try { window.WebApp.ready(); } catch (_) { /* старый клиент MAX */ }
+    window.dispatchEvent(new Event('fokus-max-bridge'));
+  }
+  function urlFor(file, stamp) { return file + (stamp ? '?r=' + stamp : ''); }
+  function load(file, stamp, timeout, afterLoad) {
+    return new Promise(function (resolve) {
+      var script = document.createElement('script');
+      script.src = urlFor(file, stamp);
+      var scriptUrl = script.src;
+      var broken = false, done = false;
+      function onScriptError(event) { if (event.filename === scriptUrl) broken = true; }
+      function finish(result) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        window.removeEventListener('error', onScriptError);
+        resolve(result);
+      }
+      window.addEventListener('error', onScriptError);
+      var timer = setTimeout(function () { finish('timeout'); }, timeout);
+      script.onerror = function () { finish('request'); };
+      script.onload = function () {
+        if (!broken && afterLoad) afterLoad();
+        finish(broken ? 'script' : '');
+      };
+      document.head.appendChild(script);
+    });
+  }
+  function bridgeAvailable() {
+    return window.__isMax ? !!window.WebApp : !!(window.Telegram && window.Telegram.WebApp);
+  }
+  var bridge = load(bridgeFile, retryStamp, 4000, signalMaxReady).then(function (failure) {
+    if (bridgeAvailable() || failure === 'timeout' || retryStamp) return;
+    // Успешный HTTP не гарантирует, что мост целиком дошёл и выполнился. Повторяем в обход кэша.
+    window.__bridgeRetried = bridgeFile;
+    if (window.__clientLog) window.__clientLog('bridge-retry', bridgeFile);
+    return load(bridgeFile, Date.now(), 4000, signalMaxReady);
+  });
+  assets.forEach(function (file) {
+    var link = document.createElement('link');
+    link.rel = 'preload'; link.as = 'script'; link.href = urlFor(file, retryStamp);
+    document.head.appendChild(link);
+  });
+
+  function showRetry(file, reason) {
+    clearTimeout(window.__bootTimer);
+    if (window.__clientLog) window.__clientLog('asset-start-failed', file + ': ' + reason);
+    var content = document.getElementById('content');
+    content.innerHTML = '<div class="card pad" style="margin-top:20px"><div style="font-weight:800;font-size:16px">Кабинет не загрузился</div>'
+      + '<div class="hint" style="margin-top:6px">Нажмите «Обновить» или закройте и откройте кабинет ещё раз.</div>'
+      + '<button class="btn" id="bridgeReload" style="margin-top:12px">🔄 Обновить</button></div>';
+    document.getElementById('bridgeReload').addEventListener('click', function () {
+      try { sessionStorage.setItem(retryKey, String(Date.now())); } catch (_) { /* хранилище недоступно */ }
+      location.reload();
+    });
+    if (!retryStamp) {
+      // Загружаем чистую страницу: частично исполненный app.js уже мог объявить глобальные const.
+      try {
+        sessionStorage.setItem(retryKey, String(Date.now()));
+        location.reload();
+      } catch (_) { /* если хранилище недоступно, остаётся ручное обновление */ }
+    }
+  }
+  window.__loadMiniapp = async function () {
+    signalMaxReady();
+    // Подпись MAX уже передана при запуске. Мост нужен для нативных кнопок, но не для проверки подписи сервером.
+    if (window.__isMax && maxSigned) {
+      await Promise.race([bridge, new Promise(function (resolve) { setTimeout(resolve, 1500); })]);
+    } else {
+      await bridge;
+    }
+    if ((isTg || (window.__isMax && !maxSigned)) && !bridgeAvailable()) return showRetry(bridgeFile, 'unavailable');
+    for (var file of assets) {
+      var failure = await load(file, retryStamp, 7000);
+      if (failure) return showRetry(file, failure);
+    }
+    if (typeof window.__startCabinet !== 'function') return showRetry('app.js', 'incomplete');
+    clearTimeout(window.__bootTimer);
+    try { sessionStorage.removeItem(retryKey); } catch (_) { /* хранилище недоступно */ }
+    await window.__startCabinet();
+  };
 })();</script>
-<script>/* Мост не загрузился целиком — качаем заново в обход кэша. Случай 29.10.2026 (родитель Виноградовой, iPhone):
-   telegram-web-app.js однажды оборвался на строке 509, телефон сохранил обрезок в кэш на неделю (vendor/ отдаётся с
-   max-age), и каждый запуск кончался «SyntaxError: Unexpected end of script» → без подписи Telegram → 401 «Нет доступа».
-   Адрес с меткой времени кэш не найдёт; document.write — чтобы скрипт выполнился до app.js. */
-(function () {
-  var ok = window.__isMax ? typeof window.WebApp !== 'undefined' : !!(window.Telegram && window.Telegram.WebApp);
-  if (ok) return;
-  var name = window.__isMax ? 'max-web-app.js' : 'telegram-web-app.js';
-  window.__bridgeRetried = name;
-  if (window.__clientLog) window.__clientLog('bridge-retry', name + ' не загрузился — качаем заново в обход кэша');
-  document.write('<script src="vendor/' + name + '?r=' + Date.now() + '"><\/script>');
-})();</script>
-<link rel="stylesheet" href="fonts/manrope.css">
+<link rel="stylesheet" href="fonts/manrope.css" media="print" onload="this.media='all'">
 <style>
   :root {
     --bg: #F4F1F3; --card: #FFFFFF; --ink: #1F171C; --muted: #756A71; --line: #E4DCE0; --line-strong: #CFC3C9;
@@ -350,7 +426,7 @@
 </style>
 </head>
 <body>
-<div id="splash" aria-hidden="true"><video id="splash-v" src="splash.mp4" poster="splash.jpg" autoplay muted playsinline preload="auto" disablepictureinpicture disableremoteplayback></video></div>
+<div id="splash" aria-hidden="true"><video id="splash-v" autoplay muted playsinline preload="auto" disablepictureinpicture disableremoteplayback></video></div>
 <script>/* Заставка при запуске кабинета (решение владельца 15.10.2026): конец ролика логотипа — «F» доворачивается,
    загорается «ФОКУС · Танцевально-спортивный клуб», ~3 с. Кабинет грузится под ней, ничего не ждёт; тап — пропустить;
    не дольше 4,5 с, даже если ролик не пошёл. Телефон может не разрешить автозапуск (энергосбережение) и рисует
@@ -375,6 +451,9 @@
     s.innerHTML = '<img src="splash-end.jpg" alt="Фокус">';
     setTimeout(hide, 1500);
   }
+  if (window.__isMax) { still(); return; }   // В MAX не качаем ролик одновременно с кодом кабинета.
+  v.poster = 'splash.jpg';
+  v.src = 'splash.mp4';
   v.addEventListener('error', still);
   try { var p = v.play(); if (p && p.catch) p.catch(still); } catch (_) { still(); }
   setTimeout(function () { if (v.parentNode && v.currentTime < 0.2) still(); }, 1500);   // play() «успешен», а кадры не идут
@@ -390,9 +469,6 @@
     <div class="tabs" id="tabs" role="tablist"></div>
     <div id="overlay"></div>
   </div>
-  <script src="app.js"></script>
-  <script src="teacher.js"></script>
-  <script src="parent.js"></script>
-<script src="athlete.js"></script>
+  <script>window.__loadMiniapp();</script>
 </body>
 </html>

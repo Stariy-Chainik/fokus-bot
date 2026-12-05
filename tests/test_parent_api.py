@@ -47,6 +47,26 @@ def test_only_parent_of_a_child_gets_in(api):
     assert _call(app, "GET", "/api/parent/me", headers={})[0] == 401
 
 
+def test_linked_max_parent_can_open_the_bill_and_get_payment_details(api, monkeypatch):
+    app, dp = api
+    max_id = 900001
+    token = "test-max-token"
+    monkeypatch.setattr(settings, "max_bot_token", token)
+    monkeypatch.setattr(settings, "payment_bank_details", "Банк: тестовые реквизиты")
+    dp["student_repo"].items[0].parent_max_ids = [max_id]
+    headers = {"Authorization": f"max {make_init_data(user_id=max_id, token=token)}"}
+
+    status, me = _call(app, "GET", "/api/parent/me", headers=headers)
+    assert status == 200 and [child["id"] for child in me["children"]] == ["STU-0001"]
+    status, bill = _call(app, "GET", f"/api/parent/bill/STU-0001/{YM}", headers=headers)
+    assert status == 200 and bill["rest"] == 4800
+    assert _call(app, "GET", f"/api/parent/bill/STU-0002/{YM}", headers=headers)[0] == 404
+    status, payment = _call(app, "POST", "/api/parent/pay", headers=headers, json={
+        "studentId": "STU-0001", "ym": YM, "method": "bank",
+    })
+    assert status == 200 and payment["amount"] == 4800 and "тестовые реквизиты" in payment["details"]
+
+
 def test_home_and_bills_show_own_child_only(api):
     app, dp = api
     status, h = _call(app, "GET", "/api/parent/home")
