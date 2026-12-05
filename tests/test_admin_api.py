@@ -16,6 +16,7 @@ from config.settings import settings
 from tests.fakes import (
     CompetitionResultRepoFake, CompetitionScanRepoFake,
     FeedbackRepoFake,
+    FakeBot, FakeCallbackQuery,
     BonusRepoFake,
     HallRentRepoFake,
     BranchRepoFake, ClientRepoWritable, GroupRepoFake, LessonRepoFake, PaymentRepoFake, StudentGroupRepoWritable,
@@ -176,10 +177,10 @@ def api(monkeypatch):
     return make_api(monkeypatch)
 
 
-def _call(dp, method, path, tg_id=ADMIN_TG, json=None, headers=None):
+def _call(dp, method, path, tg_id=ADMIN_TG, json=None, headers=None, bot=None):
     async def run():
         app = web.Application()
-        register_admin_api(app, dp)
+        register_admin_api(app, dp, bot)
         client = TestClient(TestServer(app))
         await client.start_server()
         try:
@@ -351,6 +352,41 @@ def test_admin_bill_includes_direct_lessons_without_charging_school(api, monkeyp
 def test_bill_send_requires_bot(api):
     app, _ = api
     assert _call(app, "POST", f"/api/admin/bill/STU-0001/send?ym={YM}")[0] == 503
+
+
+def test_admin_send_skips_bill_when_paid_after_it_was_opened(api):
+    app, dp = api
+    bot = FakeBot()
+    path = "/api/admin/bill/STU-0001"
+    assert _call(app, "GET", f"{path}?ym={YM}")[1]["rest"] == 4800
+    dp["payment_repo"].rows.append(mk_payment("PAY-1", "STU-0001", YM, "TCH-0001", 4800, status=PaymentStatus.PAID))
+
+    status, payload = _call(app, "POST", f"{path}/send?ym={YM}", bot=bot)
+    assert status == 409 and payload["error"] == "nothing_to_send"
+    assert payload["message"] == "Счёт уже оплачен"
+    assert bot.sent == []
+
+
+def test_admin_legacy_manual_copy_is_only_for_an_unpaid_remainder(api):
+    from bot.handlers.admin.bills.send import cb_bill_send
+
+    _, dp = api
+    dp["payment_repo"].rows.append(mk_payment("PAY-1", "STU-0002", YM, "TCH-0001", 300, status=PaymentStatus.PAID))
+
+    async def send():
+        event = FakeCallbackQuery(f"bill_send:STU-0002:{YM}:GRP-0001", user_id=ADMIN_TG)
+        await cb_bill_send(event, mk_user(ADMIN_TG, is_admin=True), dp["student_repo"], dp["group_repo"],
+                           dp["payment_service"], dp["student_group_repo"], dp["client_repo"])
+        return event
+
+    first = asyncio.run(send())
+    assert "Остаток к оплате: 500" in first.message.last[0]
+    assert first.bot.sent == []
+
+    dp["payment_repo"].rows.append(mk_payment("PAY-2", "STU-0002", YM, "TCH-0001", 500, status=PaymentStatus.PAID))
+    settled = asyncio.run(send())
+    assert settled.alerts == [("Счёт уже оплачен", True)]
+    assert settled.message.screens == [] and settled.bot.sent == []
 
 
 def test_home_lists_who_marked_lessons_today(api):

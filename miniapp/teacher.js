@@ -845,7 +845,7 @@ SCREENS['t.group'] = async ({ id, ym }) => {
 async function tGroupPay(g, id, ym) {
   const period = ym || lastPeriods(1)[0];
   const d = await api(`/bills/group/${id}?ym=${period}`);
-  const toSend = d.students.filter(s => s.total > 0).length;
+  const toSend = d.students.filter(s => s.canSendBill).length;
   const rest = d.students.reduce((a, s) => a + (s.rest || 0), 0);
   // статус оплаты у каждого ученика — как на экране неоплат: ✅ оплачено · 🟡 частично · ⬜ не оплачено
   const billed = d.students.filter(s => s.total > 0), paidAll = billed.filter(s => !s.rest).length;
@@ -861,7 +861,7 @@ async function tGroupPay(g, id, ym) {
       lead: lead(s), plain: true, t: esc(s.name), s: note(s),
       r: `<b class="${s.rest ? 'money bad' : ''}">${fmt(s.rest || s.total)}</b>`, go: 't.bill', p: { sid: s.id, ym: period },
     }))) : '<div class="empty">В группе никого нет</div>'}
-    <div style="margin-top:12px">${btn(`📨 Отправить счета всей группе (${toSend})`, 'tBillGroupAsk', { gid: id, ym: period, count: toSend, name: g.name }, toSend ? '' : 'ghost')}</div>` };
+    ${toSend ? `<div style="margin-top:12px">${btn(`📨 Отправить счета всей группе (${toSend})`, 'tBillGroupAsk', { gid: id, ym: period, count: toSend, name: g.name })}</div>` : ''}` };
 }
 
 /* «Сколько должен ученик всего» (педагог со счетами, решение владельца 06.11.2026): итог и остаток по месяцам
@@ -1203,9 +1203,9 @@ SCREENS['t.bill'] = async ({ sid, ym }) => {
     ${b.rows.length ? `<div class="card bill" style="margin-top:10px">${rowsHtml}
       <div class="total"><span>К оплате</span><span class="big ${b.rest ? 'bad' : 'ok'}">${fmt(b.rest)}</span></div></div>` : '<div class="empty">Начислений за месяц нет</div>'}
     ${b.rest ? `<div style="margin-top:12px">${btn(picked ? `✅ Отметить оплату ${fmt(picked)}` : 'Отметьте галочками оплаченные уроки', 'tbillAsk', { sid, ym, name: b.student.name }, picked ? '' : 'sec')}</div>` : ''}
-    <div style="margin-top:12px">${b.student.hasParent
+    ${b.canSendBill ? `<div style="margin-top:12px">${b.student.hasParent
       ? btn('📨 Отправить родителю', 'tBillSend', { sid, ym, name: b.student.name }, 'ghost')
-      : '<div class="card pad hint">Родитель не привязан к ученику — отправлять некому.</div>'}</div>` };
+      : '<div class="card pad hint">Родитель не привязан к ученику — отправлять некому.</div>'}</div>` : ''}` };
 };
 /* «Абонемент за этот месяц»: ученик пришёл не с начала месяца — педагог ставит сумму за месяц, администратору уходит сообщение. */
 ACT.tSubAsk = ({ sid, ym, gid, total, paid, student }) => sheet(`<h3>Абонемент за ${fmon(ym)}</h3><div class="hint">${esc(student)}. Сейчас начислено ${fmt(total)}${paid ? `, оплачено ${fmt(paid)}` : ''}. Новая сумма действует только на этот месяц — например, если ребёнок пришёл в середине месяца.</div>
@@ -1401,13 +1401,13 @@ ACT.tBillSend = ({ sid, ym, name }) => sheet(`<h3>Отправить счёт?</
   <div style="margin-top:12px">${btn('📨 Отправить', 'tBillSendDo', { sid, ym })}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`);
 ACT.tBillSendDo = async ({ sid, ym }) => {
   try { const r = await api(`/bills/student/${sid}/send?ym=${ym}`, { method: 'POST' }); closeSheet(); toast(r.sentTo ? `Счёт отправлен (${r.sentTo} из ${r.recipients})` : 'Не удалось доставить'); }
-  catch (e) { closeSheet(); toast(errText(e)); }
+  catch (e) { closeSheet(); if (nothingToSendError(e)) render(); toast(billSendErrorText(e)); }
 };
 ACT.tBillGroupAsk = ({ gid, ym, count, name }) => { if (!count) { toast('Начислений в группе нет'); return; } sheet(`<h3>Счета всей группе?</h3><div class="hint">${esc(name)} · ${fmon(ym)}: ${plural(count, ['ученик', 'ученика', 'учеников'])} с начислениями. Родители получат счёт сразу.</div>
   <div style="margin-top:12px">${btn('📨 Отправить всем', 'tBillGroupDo', { gid, ym })}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`); };
 ACT.tBillGroupDo = async ({ gid, ym }) => {
-  try { const r = await api(`/bills/group/${gid}/send?ym=${ym}`, { method: 'POST' }); closeSheet(); toast(`Отправлено: ${r.sent}${r.noParent ? `, без родителя: ${r.noParent}` : ''}${r.failed ? `, не дошло: ${r.failed}` : ''}`); }
-  catch (e) { closeSheet(); toast(errText(e)); }
+  try { const r = await api(`/bills/group/${gid}/send?ym=${ym}`, { method: 'POST' }); closeSheet(); render(); toast(`Отправлено: ${r.sent}${r.noParent ? `, без родителя: ${r.noParent}` : ''}${r.failed ? `, не дошло: ${r.failed}` : ''}`); }
+  catch (e) { closeSheet(); if (nothingToSendError(e)) render(); toast(billSendErrorText(e)); }
 };
 ACT.tDelLesson = ({ id }) => sheet(`<h3>Удалить занятие?</h3><div class="hint">Занятие и начисления по нему пропадут. Отменить нельзя.</div>
   <div style="margin-top:12px">${btn('🗑 Удалить', 'tDelLessonDo', { id }, 'danger')}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`);

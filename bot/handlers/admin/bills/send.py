@@ -10,7 +10,6 @@ from bot.repositories import (
     StudentGroupRepository, ClientRepository,
 )
 from bot.services import PaymentService
-from bot.utils.bill_format import build_bill_text
 from bot.handlers.filters import AdminOnly
 
 from ._base import (
@@ -50,23 +49,22 @@ async def cb_bill_send(
             await callback.answer("Ученик не найден", show_alert=True)
             return
 
-        bills = await payment_service.compute_bills_for_student_period(student_id, period_month)
-        if not bills:
-            await callback.answer("В счёте нет занятий", show_alert=True)
-            return
-
         group_names = await _student_group_names(student_id, student_group_repo, group_repo)
         back_cb = (
             f"bvb:{period_month}:none" if group_id == "none"
             else f"bvg:{period_month}:{group_id}"
         )
 
-        total_rec, sent_to, sent_invoices = await _send_bill_to_parents(
-            callback, student, period_month, bills, group_names,
-            payment_service, client_repo,
+        result = await _send_bill_to_parents(
+            callback, student, period_month, group_names, payment_service, client_repo,
         )
+        if result.skip_reason:
+            await callback.answer(
+                "Счёт уже оплачен" if result.skip_reason == "settled" else "В счёте нет занятий", show_alert=True,
+            )
+            return
 
-        if total_rec == 0:
+        if result.recipients == 0:
             # Нет ни клиента, ни родителей с доступом — показать шаблон для ручной отправки
             client = await client_repo.get_by_id(student.client_id) if student.client_id else None
             if client:
@@ -79,9 +77,8 @@ async def cb_bill_send(
                     "📤 <i>Родитель не привязан. "
                     "Скопируй и отправь вручную:</i>\n\n"
                 )
-            bill_text, _ = build_bill_text(student.name, group_names, period_month, bills)
             await callback.message.edit_text(
-                header + bill_text,
+                header + result.text,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="« Назад к ученикам", callback_data=back_cb)],
                     [InlineKeyboardButton(text="« В меню", callback_data="admin:menu")],
@@ -90,7 +87,7 @@ async def cb_bill_send(
             await callback.answer()
             return
 
-        if sent_to == 0:
+        if result.sent_to == 0:
             await callback.message.edit_text(
                 "❌ Не удалось отправить — родитель заблокировал бота или не запускал /start.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -100,12 +97,12 @@ async def cb_bill_send(
             await callback.answer()
             return
 
-        status_line = f"✅ Счёт отправлен родителю ({sent_to} из {total_rec})"
-        if sent_invoices:
-            status_line += f" + {sent_invoices} кнопок оплаты"
+        status_line = f"✅ Счёт отправлен родителю ({result.sent_to} из {result.recipients})"
+        if result.sent_invoices:
+            status_line += f" + {result.sent_invoices} кнопок оплаты"
         logger.info(
             "Счёт отправлен student=%s period=%s recipients=%s sent=%s",
-            student_id, period_month, total_rec, sent_to,
+            student_id, period_month, result.recipients, result.sent_to,
         )
         await callback.message.edit_text(
             status_line,

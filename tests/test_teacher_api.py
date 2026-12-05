@@ -329,6 +329,23 @@ def test_bills_send_needs_bot(api, monkeypatch):
     assert status == 200 and r["recipients"] >= 1                     # у Иванова привязан родитель
 
 
+def test_teacher_group_send_skips_paid_student_and_delivers_unpaid_bill(api, monkeypatch):
+    app, dp = api
+    monkeypatch.setattr(settings, "billing_teacher_ids", "TCH-0001")
+    monkeypatch.setattr(settings, "payment_provider_token", "")
+    bot = FakeBot()
+    dp["student_repo"].items[1].parent_tg_ids = [42]
+    dp["payment_repo"].rows.append(mk_payment("PAY-1", "STU-0001", YM, "TCH-0001", 4800, status=PaymentStatus.PAID))
+
+    status, body = _call(app, "POST", f"/api/teacher/bills/group/GRP-0001/send?ym={YM}", bot=bot)
+    assert status == 200 and body == {"sent": 1, "noParent": 0, "failed": 0, "skipped": 1}
+    assert [addr for addr, *_ in bot.sent] == [42]
+
+    status, body = _call(app, "POST", f"/api/teacher/bills/student/STU-0001/send?ym={YM}", bot=bot)
+    assert status == 409 and body["error"] == "nothing_to_send"
+    assert [addr for addr, *_ in bot.sent] == [42]
+
+
 def test_billing_teacher_marks_payment_in_own_group(api, monkeypatch):
     app, dp = api
     assert _call(app, "POST", "/api/teacher/bills/student/STU-0001/pay",
@@ -469,6 +486,20 @@ def test_teacher_bill_shows_only_own_directions(api, monkeypatch):
     assert _call(app, "GET", f"/api/teacher/bills/student/STU-0001/marks?ym={YM}&key=TCH-0002")[0] == 404
     assert _call(app, "POST", "/api/teacher/bills/student/STU-0001/pay",
                  json={"ym": YM, "key": "TCH-0002", "amount": 3000, "method": "receipt_bank", "receiptId": "RC"})[0] == 404
+
+    for pid, teacher_id, amount, can_send in (
+        ("PAY-OWN", "TCH-0001", 4800, True),
+        ("PAY-OTHER", "TCH-0002", 3000, False),
+    ):
+        dp["payment_repo"].rows.append(mk_payment(pid, "STU-0001", YM, teacher_id, amount, status=PaymentStatus.PAID))
+        b = _call(app, "GET", f"/api/teacher/bills/student/STU-0001?ym={YM}")[1]
+        g = _call(app, "GET", f"/api/teacher/bills/group/GRP-0001?ym={YM}")[1]
+        row = next(x for x in g["students"] if x["id"] == "STU-0001")
+        # Остаток педагога уже нулевой, а доступность отправки учитывает и другие занятия ученика.
+        assert [r["key"] for r in b["rows"]] == ["TCH-0001"]
+        for summary in (b, row):
+            assert (summary["total"], summary["paid"], summary["rest"]) == (4800, 4800, 0)
+            assert summary["canSendBill"] is can_send
 
 
 def test_full_bill_teacher_sees_other_teachers_and_gets_payment_notice(api, monkeypatch):

@@ -786,14 +786,15 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         student = await student_repo.get_by_id(sid)
         if student is None:
             return _json({"error": "not_found"}, status=404)
-        bills = await payment_service.compute_bills_for_student_period(sid, period)
-        if not bills:
-            return _json({"error": "nothing_to_send"}, status=409)
         group_names = await _student_group_names(sid, student_group_repo, group_repo)
-        recipients, sent_to, _ = await _send_bill_to_parents(
-            cast(Any, SimpleNamespace(bot=bot)), student, period, bills, group_names, payment_service, client_repo,
+        result = await _send_bill_to_parents(
+            cast(Any, SimpleNamespace(bot=bot)), student, period, group_names, payment_service, client_repo,
         )
-        return _json({"recipients": recipients, "sentTo": sent_to})
+        if result.skip_reason == "settled":
+            return _json({"error": "nothing_to_send", "message": "Счёт уже оплачен"}, status=409)
+        if result.skip_reason:
+            return _json({"error": "nothing_to_send"}, status=409)
+        return _json({"recipients": result.recipients, "sentTo": result.sent_to})
 
     # ── должники ─────────────────────────────────────────────────────────
     async def debtors(request: web.Request, user) -> web.Response:

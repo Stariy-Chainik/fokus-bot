@@ -103,6 +103,8 @@ async function apiForm(path, form) {
 }
 const ERR_TEXT = { unauthorized: 'Откройте приложение из Telegram или MAX — подпись не подтверждена.', forbidden: 'Доступ только для администраторов школы.', not_found: 'Не найдено — возможно, запись удалена.', file_too_big: 'Файл больше 15 МБ — сожмите фото.', bad_file_type: 'Нужно фото или PDF.', in_progress: 'Операция уже выполняется, подождите.', nothing_to_send: 'Начислений нет — отправлять нечего.', bot_unavailable: 'Бот недоступен, попробуйте позже.', receipt_required: 'Прикрепите чек перевода — без него оплату отметить нельзя.', timeout: 'Сервер долго не отвечает — проверьте связь и повторите.' };
 const errText = e => e instanceof ApiError ? (ERR_TEXT[e.code] || `Ошибка сервера (${e.status})`) : 'Нет связи с сервером';
+const nothingToSendError = e => e instanceof ApiError && e.status === 409 && e.code === 'nothing_to_send';
+const billSendErrorText = e => nothingToSendError(e) && e.data?.message ? e.data.message : errText(e);
 
 /* ── форматирование ──────────────────────────────────────────────────── */
 const fmt = n => Math.round(n || 0).toLocaleString('ru-RU').replace(/ /g, ' ') + ' ₽';
@@ -600,7 +602,7 @@ SCREENS['a.bill'] = async ({ ym, sid }) => {
     <div class="total"><span>Начислено ${fmt(d.total)}<br><span class="hint">оплачено ${fmt(d.paid)}</span></span><span class="big ${d.rest ? 'bad' : 'ok'}">${d.rest ? fmt(d.rest) : '✓ оплачено'}</span></div></div>
     ${d.rest ? `<div style="margin-top:12px">${btn(picked ? `✅ Отметить оплату ${fmt(picked)}` : 'Отметьте занятия галочками', 'abillAsk', { sid, ym, name: d.student.name }, picked ? '' : 'sec')}</div>` : ''}
     ${directHtml}
-    <div style="margin-top:12px">${btn('📨 Отправить родителям', 'sendBill', { ym, sid }, d.rows.length ? 'ghost' : 'sec')}</div>` };
+    ${d.rest > 0 ? `<div style="margin-top:12px">${btn('📨 Отправить родителям', 'sendBill', { ym, sid }, 'ghost')}</div>` : ''}` };
 };
 
 /* Должники с фильтрами: поиск, филиал → группа, «с текущим месяцем», «без родителя», сортировка. */
@@ -778,7 +780,7 @@ const ACT = {
   },
   sendBill: async ({ ym, sid }) => {
     try { const r = await api(`/bill/${sid}/send?ym=${ym}`, { method: 'POST' }); toast(r.recipients ? `Счёт отправлен: ${r.sentTo} из ${r.recipients}` : 'У ученика нет привязанных родителей'); }
-    catch (e) { toast(errText(e)); }
+    catch (e) { if (nothingToSendError(e)) render(); toast(billSendErrorText(e)); }
   },
 };
 
@@ -1765,7 +1767,7 @@ ACT.aGroupTab = ({ v }) => { state.ui.aGroupTab = v; render(); };
 async function aGroupPay(g, id, period, tabs) {
   const d = await api(`/pay/students?ym=${period}&group=${encodeURIComponent(id)}`);
   const total = d.students.reduce((a, s) => a + s.total, 0), paid = d.students.reduce((a, s) => a + s.paid, 0), rest = d.students.reduce((a, s) => a + s.rest, 0);
-  const unpaid = d.students.filter(s => s.rest > 0).length, toSend = d.students.filter(s => s.total > 0);
+  const toSend = d.students.filter(s => s.rest > 0), unpaid = toSend.length;
   const sorted = [...d.students].sort((a, b) => b.rest - a.rest || a.name.localeCompare(b.name));
   return { title: g.name, html: `
     <div class="card pad"><div style="font-weight:800;font-size:16px">${esc(g.name)}</div><div class="hint">${esc(g.branchName)} · ${fmon(period)}</div></div>
@@ -1775,13 +1777,17 @@ async function aGroupPay(g, id, period, tabs) {
     <div style="margin-top:10px">${sorted.length ? list(sorted.map(s => cell({ lead: initials(s.name), t: esc(s.name),
       s: s.total ? `начислено ${fmt(s.total)} · оплачено ${fmt(s.paid)}` : 'нет начислений',
       r: s.rest ? pill(fmt(s.rest), 'bad') : s.total ? pill('✓', 'ok') : '', go: 'a.pay.student', p: { ym: period, sid: s.id } }))) : '<div class="empty">В группе нет учеников</div>'}</div>
-    <div style="margin-top:12px">${btn(`📨 Отправить счета всей группе (${toSend.length})`, 'aGroupBills', { ids: toSend.map(s => s.id), ym: period, name: g.name }, toSend.length ? '' : 'ghost')}</div>` };
+    ${toSend.length ? `<div style="margin-top:12px">${btn(`📨 Отправить счета всей группе (${toSend.length})`, 'aGroupBills', { ids: toSend.map(s => s.id), ym: period, name: g.name })}</div>` : ''}` };
 }
 ACT.aGroupBills = ({ ids, ym, name }) => { if (!ids.length) return; sheet(`<h3>Отправить счета?</h3><div class="hint">${esc(name)} · ${fmon(ym)}: ${plural(ids.length, ['счёт', 'счёта', 'счетов'])} родителям в Telegram или MAX.</div><div style="margin-top:12px">${btn('📨 Отправить', 'aGroupBillsDo', { ids, ym })}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`); };
 ACT.aGroupBillsDo = async ({ ids, ym }) => {
   closeSheet(); toast('Отправляем…');
   let sent = 0, noParent = 0;
-  for (const sid of ids) { try { const r = await api(`/bill/${sid}/send?ym=${ym}`, { method: 'POST' }); r.sentTo ? sent++ : noParent++; } catch (_) { noParent++; } }
+  for (const sid of ids) {
+    try { const r = await api(`/bill/${sid}/send?ym=${ym}`, { method: 'POST' }); r.sentTo ? sent++ : noParent++; }
+    catch (e) { if (!nothingToSendError(e)) noParent++; }
+  }
+  render();
   toast(`Счета отправлены: ${sent}${noParent ? ` · без родителя: ${noParent}` : ''}`);
 };
 ACT.freqAsk = ({ sid, gid, times, name, price, cur }) => {

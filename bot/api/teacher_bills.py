@@ -135,7 +135,7 @@ def billing_routes(
         gids = settings.full_bill_group_map.get(teacher.teacher_id)
         return bool(gids and gids & set(await student_group_repo.get_groups_for_student(sid)))
 
-    async def _visible_marks(teacher, sid: str, period: str) -> dict:
+    async def _visible_marks(teacher, sid: str, period: str, *, bills: dict | None = None, pay_rows: list | None = None) -> dict:
         """Счёт ученика глазами педагога — только его направления (решение владельца 29.09.2026).
 
         key → (agg, marks): абонемент — только своих групп; занятия — те, что прошли в его группах,
@@ -143,8 +143,10 @@ def billing_routes(
         """
         # свои направления — все группы педагога, включая служебные (индивидуальные revenue-share Яковлевой)
         own = set(await teacher_group_repo.get_groups_for_teacher(teacher.teacher_id))
-        bills = await payment_service.compute_bills_for_student_period(sid, period)
-        pay_rows = await payment_repo.get_by_student_and_period(sid, period)
+        if bills is None:
+            bills = await payment_service.compute_bills_for_student_period(sid, period)
+        if pay_rows is None:
+            pay_rows = await payment_repo.get_by_student_and_period(sid, period)
         paid_map, linked = payment_ledger.paid_sums(pay_rows), payment_ledger.paid_lesson_ids(pay_rows)
         lesson_group = {ls.lesson_id: ls.group_id or "" for ls in await lesson_repo.get_by_student_and_period(sid, period)}
         full = await _full_bill(teacher, sid)             # полный счёт (FULL_BILL_TEACHER_IDS / FULL_BILL_GROUPS)
@@ -161,10 +163,13 @@ def billing_routes(
                 out[key] = (agg, marks)
         return out
 
-    async def _bill_rows(sid: str, period: str, teacher=None, viewer_tg_id: int | None = None) -> tuple[dict, dict, list]:
-        visible = await _visible_marks(teacher, sid, period)
-        own_groups = await own_group_ids(teacher) if teacher else set()
+    async def _bill_rows(
+        sid: str, period: str, teacher=None, viewer_tg_id: int | None = None, *, include_send_state: bool = False,
+    ) -> tuple[dict, dict, list]:
+        bills = await payment_service.compute_bills_for_student_period(sid, period)
         pays = await payment_repo.get_by_student_and_period(sid, period)
+        visible = await _visible_marks(teacher, sid, period, bills=bills, pay_rows=pays)
+        own_groups = await own_group_ids(teacher) if teacher else set()
         paid_map = payment_ledger.paid_sums(pays)
         rows = []
         for key, (agg, marks) in visible.items():
@@ -191,6 +196,9 @@ def billing_routes(
                                       for x in pays if x.teacher_id == key and x.status == PaymentStatus.PAID and x.total_amount > 0]})
         summary = {"total": sum(r["total"] for r in rows), "paid": sum(r["paid"] for r in rows),
                    "rest": sum(r["rest"] for r in rows)}
+        if include_send_state:
+            # Родителю отправляется полный счёт, хотя педагог может видеть только свои начисления.
+            summary["canSendBill"] = any(agg.total > paid_map.get(key, 0) for key, agg in bills.items())
         return visible, summary, rows
 
     async def _bills_summary(teacher, period: str) -> dict:
@@ -331,7 +339,7 @@ def billing_routes(
         g = await group_repo.get_by_id(gid)
         rows = []
         for s in await group_members(student_repo, student_group_repo, gid):
-            _b, summary, _r = await _bill_rows(s.student_id, period, teacher)
+            _b, summary, _r = await _bill_rows(s.student_id, period, teacher, include_send_state=True)
             rows.append({"id": s.student_id, "name": s.name, "hasParent": bool(s.parent_addrs), **summary})
         return _json({"group": {"id": gid, "name": g.name if g else gid}, "period": period, "students": rows})
 
@@ -344,7 +352,7 @@ def billing_routes(
         s = await student_repo.get_by_id(sid)
         if s is None:
             return _json({"error": "not_found"}, status=404)
-        _bills, summary, rows = await _bill_rows(sid, period, teacher, viewer_tg_id=user.tg_id)
+        _bills, summary, rows = await _bill_rows(sid, period, teacher, viewer_tg_id=user.tg_id, include_send_state=True)
         return _json({"student": {"id": sid, "name": s.name, "hasParent": bool(s.parent_addrs)},
                       "period": period, "rows": rows, **summary,
                       "groups": await _student_group_names(sid, student_group_repo, group_repo)})
@@ -613,15 +621,16 @@ def billing_routes(
         s = await student_repo.get_by_id(sid)
         if s is None:
             return _json({"error": "not_found"}, status=404)
-        bills = await payment_service.compute_bills_for_student_period(sid, period)
-        if not bills:
-            return _json({"error": "nothing_to_send"}, status=409)
         names = await _student_group_names(sid, student_group_repo, group_repo)
-        recipients, sent_to, _ = await _send_bill_to_parents(
-            cast(Any, SimpleNamespace(bot=bot)), s, period, bills, names, payment_service, client_repo,
+        result = await _send_bill_to_parents(
+            cast(Any, SimpleNamespace(bot=bot)), s, period, names, payment_service, client_repo,
         )
+        if result.skip_reason == "settled":
+            return _json({"error": "nothing_to_send", "message": "Счёт уже оплачен"}, status=409)
+        if result.skip_reason:
+            return _json({"error": "nothing_to_send"}, status=409)
         logger.info("Mini App: педагог %s отправил счёт %s за %s", teacher.teacher_id, sid, period)
-        return _json({"recipients": recipients, "sentTo": sent_to})
+        return _json({"recipients": result.recipients, "sentTo": result.sent_to})
 
     @billing_only
     async def bills_group_send(request: web.Request, user, teacher) -> web.Response:
@@ -633,17 +642,15 @@ def billing_routes(
             return _json({"error": "not_found"}, status=404)
         sent = no_parent = failed = skipped = 0
         for s in await group_members(student_repo, student_group_repo, gid):
-            bills = await payment_service.compute_bills_for_student_period(s.student_id, period)
-            if not bills:
-                skipped += 1
-                continue
             names = await _student_group_names(s.student_id, student_group_repo, group_repo)
-            recipients, sent_to, _ = await _send_bill_to_parents(
-                cast(Any, SimpleNamespace(bot=bot)), s, period, bills, names, payment_service, client_repo,
+            result = await _send_bill_to_parents(
+                cast(Any, SimpleNamespace(bot=bot)), s, period, names, payment_service, client_repo,
             )
-            if recipients == 0:
+            if result.skip_reason:
+                skipped += 1
+            elif result.recipients == 0:
                 no_parent += 1
-            elif sent_to == 0:
+            elif result.sent_to == 0:
                 failed += 1
             else:
                 sent += 1

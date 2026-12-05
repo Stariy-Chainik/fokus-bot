@@ -1,15 +1,20 @@
 from __future__ import annotations
 import logging
+from dataclasses import dataclass
+from typing import Literal
 
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice
 
+from bot.models import StudentPeriodPayment
+from bot.models.enums import PaymentStatus
 from bot.repositories import (
     GroupRepository, StudentGroupRepository,
     ClientRepository,
 )
 from bot.services import PaymentService
-from bot.services.payment_ledger import lesson_paid_marks
-from bot.services.parent_notifier import addrs_of, resolve_notifier, fmt_addr
+from bot.services.payment_ledger import BillAggregate, TeacherLedger, lesson_paid_marks
+from bot.services.payment_service import payment_lock
+from bot.services.parent_notifier import TG, addrs_of, resolve_notifier, fmt_addr
 from bot.utils.bill_format import build_bill_text
 from bot.utils.dates import display_period, format_date_short_with_wd, last_periods
 from config.settings import settings
@@ -18,19 +23,62 @@ from config.settings import settings
 logger = logging.getLogger(__name__)
 
 
-async def _send_bill_to_parents(
-    callback: CallbackQuery, student, period: str, bills: dict,
-    group_names: list[str],
-    payment_service: PaymentService, client_repo: ClientRepository,
-) -> tuple[int, int, int]:
-    """Отправить счёт родителям ученика. Возвращает (recipients_total, sent_to, sent_invoices)."""
-    ledgers = await payment_service.ledger_for(student, period)
-    invoices = [r for ledger in ledgers.values() for r in ([*ledger.paid_rows] + ([ledger.pending] if ledger.pending else []))]
-    paid_total = sum(ledger.paid for ledger in ledgers.values())
-    bill_text, _ = build_bill_text(student.name, group_names, period, bills, paid=paid_total)
+@dataclass(frozen=True)
+class BillSendResult:
+    recipients: int = 0
+    sent_to: int = 0
+    sent_invoices: int = 0
+    skip_reason: Literal["empty", "settled"] | None = None
+    text: str = ""
 
-    client = await client_repo.get_by_id(student.client_id) if student.client_id else None
-    recipients = addrs_of(student, client)  # Telegram и MAX
+
+def _payable_invoice(ledger: TeacherLedger) -> StudentPeriodPayment | None:
+    pending = ledger.pending
+    if (pending and pending.payment_id and pending.status == PaymentStatus.PENDING
+            and pending.teacher_id == ledger.teacher_id and 0 < pending.total_amount == ledger.remainder):
+        return pending
+    return None
+
+
+async def _send_bill_to_parents(
+    callback: CallbackQuery, student, period: str, group_names: list[str],
+    payment_service: PaymentService, client_repo: ClientRepository,
+) -> BillSendResult:
+    """Отправить только счёт с остатком; без родителей вернуть готовый текст."""
+    provider_token = settings.payment_provider_token
+    invoices: list[tuple[str, str, int]] = []
+    async with payment_lock(student.student_id, period):
+        ledgers = await payment_service.ledger_for(student, period, sync=False)
+        if not ledgers:
+            return BillSendResult(skip_reason="empty")
+        if not any(ledger.remainder > 0 for ledger in ledgers.values()):
+            return BillSendResult(skip_reason="settled")
+
+        client = await client_repo.get_by_id(student.client_id) if student.client_id else None
+        recipients = addrs_of(student, client)  # Telegram и MAX
+        if provider_token and any(addr[0] == TG for addr in recipients):
+            for key in list(ledgers):
+                ledger = ledgers.get(key)
+                if ledger and ledger.remainder > 0 and _payable_invoice(ledger) is None:
+                    ledgers = await payment_service.ledger_for(student, period, sync_key=key)
+            if not any(ledger.remainder > 0 for ledger in ledgers.values()):
+                return BillSendResult(skip_reason="settled" if ledgers else "empty")
+            invoices = [(invoice.payment_id, invoice.teacher_name, invoice.total_amount) for ledger in ledgers.values()
+                        if (invoice := _payable_invoice(ledger)) is not None]
+
+        bills = {
+            key: BillAggregate(name=ledger.name, total=ledger.accrued, items=ledger.items,
+                               subscription=ledger.subscription, group=ledger.group)
+            for key, ledger in ledgers.items()
+        }
+        # Переплата по одной позиции не покрывает долг по другой.
+        covered = sum(ledger.accrued - ledger.remainder for ledger in ledgers.values())
+        bill_text, _ = build_bill_text(student.name, group_names, period, bills, paid=covered)
+
+    if not recipients:
+        return BillSendResult(text=bill_text)
+
+    # Не держим замок при доставке: оплата не должна ждать ответа мессенджера.
     notifier = resolve_notifier(callback.bot)
 
     sent_to = 0
@@ -41,23 +89,22 @@ async def _send_bill_to_parents(
             continue
         sent_to += 1
         tg_id = addr[1]
-        if settings.payment_provider_token and addr[0] == "tg":
-            for p in invoices:
-                if p.status.value != "paid" and p.total_amount > 0:
-                    try:
-                        await callback.bot.send_invoice(
-                            chat_id=tg_id,
-                            title=f"Занятия {display_period(period)}",
-                            description=f"Педагог: {p.teacher_name or '—'}",
-                            payload=p.payment_id,
-                            provider_token=settings.payment_provider_token,
-                            currency="RUB",
-                            prices=[LabeledPrice(label="Обучение", amount=p.total_amount * 100)],
-                        )
-                        sent_invoices += 1
-                    except Exception as exc:
-                        logger.error("Ошибка инвойса %s: %s", p.payment_id, exc)
-    return len(recipients), sent_to, sent_invoices
+        if addr[0] == TG:
+            for payment_id, teacher_name, amount in invoices:
+                try:
+                    await callback.bot.send_invoice(
+                        chat_id=tg_id,
+                        title=f"Занятия {display_period(period)}",
+                        description=f"Педагог: {teacher_name or '—'}",
+                        payload=payment_id,
+                        provider_token=provider_token,
+                        currency="RUB",
+                        prices=[LabeledPrice(label="Обучение", amount=amount * 100)],
+                    )
+                    sent_invoices += 1
+                except Exception as exc:
+                    logger.error("Ошибка инвойса %s: %s", payment_id, exc)
+    return BillSendResult(len(recipients), sent_to, sent_invoices, text=bill_text)
 
 
 async def _student_group_names(

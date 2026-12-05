@@ -185,22 +185,22 @@ async def cb_bill_group_send(
         sent_students = 0
         no_parent_students = 0
         failed_students = 0
+        skipped_students = 0
         total_sent_to = 0
         for s in students:
-            bills = await payment_service.compute_bills_for_student_period(s.student_id, period)
-            if not bills:
-                continue
             group_names = await _student_group_names(s.student_id, student_group_repo, group_repo)
-            total_rec, sent_to, _ = await _send_bill_to_parents(
-                callback, s, period, bills, group_names, payment_service, client_repo,
+            result = await _send_bill_to_parents(
+                callback, s, period, group_names, payment_service, client_repo,
             )
-            if total_rec == 0:
+            if result.skip_reason:
+                skipped_students += 1
+            elif result.recipients == 0:
                 no_parent_students += 1
-            elif sent_to == 0:
+            elif result.sent_to == 0:
                 failed_students += 1
             else:
                 sent_students += 1
-                total_sent_to += sent_to
+                total_sent_to += result.sent_to
 
         back_cb = f"bvg:{period}:{gid}"
         lines = [
@@ -213,7 +213,7 @@ async def cb_bill_group_send(
             lines.append(f"⚠️ Без привязанного родителя: {no_parent_students}")
         if failed_students:
             lines.append(f"❌ Не доставлено (бот заблокирован): {failed_students}")
-        logger.info("Admin group bill sent group=%s period=%s sent=%s", gid, period, sent_students)
+        logger.info("Admin group bill sent group=%s period=%s sent=%s skipped=%s", gid, period, sent_students, skipped_students)
         await callback.message.edit_text(
             "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[

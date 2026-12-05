@@ -189,18 +189,18 @@ async def cb_tbills_send(
         if not student:
             await callback.answer("Ученик не найден", show_alert=True)
             return
-        bills = await payment_service.compute_bills_for_student_period(student_id, period)
-        if not bills:
-            await callback.answer("В счёте нет занятий", show_alert=True)
-            return
-
         group_names = await _student_group_names(student_id, student_group_repo, group_repo)
         back_cb = f"tblg:{period}:{group_id}"
-        total_rec, sent_to, sent_invoices = await _send_bill_to_parents(
-            callback, student, period, bills, group_names, payment_service, client_repo,
+        result = await _send_bill_to_parents(
+            callback, student, period, group_names, payment_service, client_repo,
         )
+        if result.skip_reason:
+            await callback.answer(
+                "Счёт уже оплачен" if result.skip_reason == "settled" else "В счёте нет занятий", show_alert=True,
+            )
+            return
 
-        if total_rec == 0:
+        if result.recipients == 0:
             await callback.message.edit_text(
                 "📤 <i>Родитель не привязан к ученику — счёт отправить некому. "
                 "Сообщите администратору.</i>",
@@ -208,7 +208,7 @@ async def cb_tbills_send(
             )
             await callback.answer()
             return
-        if sent_to == 0:
+        if result.sent_to == 0:
             await callback.message.edit_text(
                 "❌ Не удалось отправить — родитель заблокировал бота или не запускал /start.",
                 reply_markup=kb_back(back_cb),
@@ -216,12 +216,12 @@ async def cb_tbills_send(
             await callback.answer()
             return
 
-        status_line = f"✅ Счёт отправлен родителю ({sent_to} из {total_rec})"
-        if sent_invoices:
-            status_line += f" + {sent_invoices} кнопок оплаты"
+        status_line = f"✅ Счёт отправлен родителю ({result.sent_to} из {result.recipients})"
+        if result.sent_invoices:
+            status_line += f" + {result.sent_invoices} кнопок оплаты"
         logger.info(
             "Педагог %s отправил счёт student=%s period=%s recipients=%s sent=%s",
-            user.teacher_id, student_id, period, total_rec, sent_to,
+            user.teacher_id, student_id, period, result.recipients, result.sent_to,
         )
         await callback.message.edit_text(
             status_line,
@@ -262,22 +262,22 @@ async def cb_tbills_group_send(
         sent_students = 0
         no_parent_students = 0
         failed_students = 0
+        skipped_students = 0
         total_sent_to = 0
         for s in students:
-            bills = await payment_service.compute_bills_for_student_period(s.student_id, period)
-            if not bills:
-                continue
             group_names = await _student_group_names(s.student_id, student_group_repo, group_repo)
-            total_rec, sent_to, _ = await _send_bill_to_parents(
-                callback, s, period, bills, group_names, payment_service, client_repo,
+            result = await _send_bill_to_parents(
+                callback, s, period, group_names, payment_service, client_repo,
             )
-            if total_rec == 0:
+            if result.skip_reason:
+                skipped_students += 1
+            elif result.recipients == 0:
                 no_parent_students += 1
-            elif sent_to == 0:
+            elif result.sent_to == 0:
                 failed_students += 1
             else:
                 sent_students += 1
-                total_sent_to += sent_to
+                total_sent_to += result.sent_to
 
         lines = [
             f"<b>📨 Рассылка по группе «{group.name}»</b>",
@@ -290,8 +290,8 @@ async def cb_tbills_group_send(
         if failed_students:
             lines.append(f"❌ Не доставлено (бот заблокирован): {failed_students}")
         logger.info(
-            "Педагог %s разослал счета group=%s period=%s sent=%s",
-            user.teacher_id, group_id, period, sent_students,
+            "Педагог %s разослал счета group=%s period=%s sent=%s skipped=%s",
+            user.teacher_id, group_id, period, sent_students, skipped_students,
         )
         await callback.message.edit_text(
             "\n".join(lines),
