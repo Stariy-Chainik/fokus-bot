@@ -27,11 +27,12 @@ from bot.api.schedule_record import draft_day
 from bot.models import TeacherPeriodSubmission
 from bot.models.enums import GroupBillingMode, LessonType
 from bot.services import LessonService
-from bot.services.billing_service import build_billing_rows, calc_earned
+from bot.services.billing_service import build_billing_rows
 from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
 from bot.services import hall_rent, schedule_pilot
 from bot.services.profit_service import lesson_rent
 from bot.services.rosters import group_members
+from bot.services.salary_service import salary_total
 from bot.services.schedule_pilot import DraftConflict, active_draft_dates, edited_schedule, is_draft_completed
 from bot.services.salary_summary import summarize, summary_dicts
 from bot.utils.attendees import free_attendee_label, has_amount_snapshots, parse_attendees
@@ -105,7 +106,7 @@ def _direct_summary(lessons: list, teacher, student_names: dict) -> dict | None:
     }
 
 
-def _lesson_brief(ls, teacher, group_names: dict, student_names: dict) -> dict:
+def _lesson_brief(ls, teacher, group_names: dict, student_names: dict, earned: int) -> dict:
     """Строка списка занятий: кто занимался и сколько начислено педагогу.
 
     У занятий с прямой оплатой школа начисляет 0 — вместо пустого нуля отдаём
@@ -119,7 +120,7 @@ def _lesson_brief(ls, teacher, group_names: dict, student_names: dict) -> dict:
         "id": ls.lesson_id, "date": ls.date, "type": ls.type.value, "durationMin": ls.duration_min,
         "groupId": ls.group_id or "", "groupName": lesson_group_title(ls, group_names),
         "students": who, "recordedAt": ls.recorded_at,
-        "earned": calc_earned(ls.type, ls.duration_min, teacher, ls.group_id, ls.attendees, ls.date),
+        "earned": earned,
         "direct": is_direct(ls, teacher), "directAmount": direct_amount(ls, teacher),
         "rent": lesson_rent(ls),
     }
@@ -354,7 +355,9 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
         prev = last_periods(2)[1]
         names = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
         groups = await _group_names()
-        today_items = [_lesson_brief(ls, teacher, groups, names) for ls in today_lessons]
+        today_lines = await salary_service.lines_for(teacher, today)
+        amounts = {ln.lesson_id: ln.amount for ln in today_lines if ln.lesson_id}
+        today_items = [_lesson_brief(ls, teacher, groups, names, amounts.get(ls.lesson_id, 0)) for ls in today_lessons]
         await _add_pay_counts(teacher, today_lessons, today_items)
         unrated = 0
         if diary_service is not None:
@@ -390,7 +393,7 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
             # «сегодня»: занятия дня целиком, чтобы сводка не ходила за ними вторым запросом
             "lessonsToday": len(today_lessons),
             "todayLessons": today_items,
-            "earnedToday": await salary_service.total_for(teacher, today),
+            "earnedToday": salary_total(today_lines),
             # «месяц»
             "lessonsMonth": len(month),
             "groupLessonsMonth": sum(1 for ls in month if ls.type == LessonType.GROUP),
@@ -418,13 +421,15 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
         groups = await _group_names()
         submitted = await _submitted(teacher.teacher_id)
         ordered = sorted(rows, key=lambda x: (x.date, x.recorded_at or ""))
-        out = [_lesson_brief(ls, teacher, groups, names) for ls in ordered]
+        lines = await salary_service.lines_for(teacher, key)
+        amounts = {ln.lesson_id: ln.amount for ln in lines if ln.lesson_id}
+        out = [_lesson_brief(ls, teacher, groups, names, amounts.get(ls.lesson_id, 0)) for ls in ordered]
         for item in out:
             item["locked"] = item["date"][:7] in submitted
         await _add_pay_counts(teacher, ordered, out)      # «оплатили N из M» в каждой строке
         return _json({
             "key": key, "isDay": len(key) == 10, "lessons": out,
-            "earned": await salary_service.total_for(teacher, key),
+            "earned": salary_total(lines),
         })
 
     async def lesson(request: web.Request, user, teacher) -> web.Response:
@@ -467,7 +472,7 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
             "groupMode": g.billing_mode.value if g else "",
             "freeLabel": free_attendee_label(g, has_amount_snapshots(ls.attendees)),
             "attendees": attendees, "recordedAt": ls.recorded_at,
-            "earned": calc_earned(ls.type, ls.duration_min, teacher, ls.group_id, ls.attendees, ls.date),
+            "earned": await salary_service.lesson_amount(ls, teacher),
             "direct": is_direct(ls, teacher), "directAmount": direct_amount(ls, teacher),
             "rent": lesson_rent(ls),
             "locked": ls.date[:7] in await _submitted(teacher.teacher_id),

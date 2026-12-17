@@ -13,6 +13,7 @@ from bot.models.enums import LessonType
 from bot.services import schedule_pilot
 from bot.services.billing_service import build_billing_rows, calc_earned
 from bot.services.profit_service import is_owner, lesson_rent
+from bot.services.salary_service import earns_full_price
 from bot.services.schedule_pilot import DraftConflict, active_draft_dates, edited_schedule, is_draft_completed
 from bot.utils.attendees import free_attendee_label, has_amount_snapshots, parse_attendees
 from bot.utils.groups import lesson_group_title
@@ -67,7 +68,10 @@ def register_lesson_routes(app: web.Application, dp, guard, prefix: str) -> None
                 )
             income = rent
         salary = 0
-        if t:
+        if t and earns_full_price(ls):
+            # В «Прибыли» работа руководителя учитывается по исходной ставке педагога.
+            salary = calc_earned(ls.type, ls.duration_min, t, ls.group_id, ls.attendees, ls.date)
+        elif t:
             line = next((x for x in await salary_service.lines_for(t, ym) if x.lesson_id == ls.lesson_id), None)
             if line is not None and line.kind == "in_share":
                 percent = settings.subscription_share(ls.group_id, ls.date)
@@ -107,6 +111,7 @@ def register_lesson_routes(app: web.Application, dp, guard, prefix: str) -> None
         students = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
         rows = [x for x in await lesson_repo.get_all()
                 if (x.date[:7] == ym if ym else x.date == day) and (not tid or x.teacher_id == tid)]
+        amounts = await salary_service.lesson_amounts(rows, teachers)
         out = []
         for ls in sorted(rows, key=lambda x: (x.date, x.recorded_at or "")):
             t = teachers.get(ls.teacher_id)
@@ -117,7 +122,7 @@ def register_lesson_routes(app: web.Application, dp, guard, prefix: str) -> None
                 "teacherName": t.name if t else ls.teacher_name, "type": ls.type.value,
                 "groupName": lesson_group_title(ls, groups),
                 "students": names, "durationMin": ls.duration_min,
-                "earned": calc_earned(ls.type, ls.duration_min, t, ls.group_id, ls.attendees, ls.date) if t else 0,
+                "earned": amounts.get(ls.lesson_id, 0),
                 "rent": lesson_rent(ls),        # аренда зала у педагога с прямой оплатой (статистика, не оплата)
                 "recordedAt": ls.recorded_at, "locked": await _locked(ls),
             })
@@ -147,7 +152,7 @@ def register_lesson_routes(app: web.Application, dp, guard, prefix: str) -> None
             "groupMode": g.billing_mode.value if g else "",
             "freeLabel": free_attendee_label(g, has_amount_snapshots(ls.attendees)),
             "attendees": attendees, "recordedAt": ls.recorded_at,
-            "earned": calc_earned(ls.type, ls.duration_min, t, ls.group_id, ls.attendees, ls.date) if t else 0,
+            "earned": await salary_service.lesson_amount(ls, t) if t else 0,
             "locked": await _locked(ls),
             "economy": await _economy(ls, t, g),
         })

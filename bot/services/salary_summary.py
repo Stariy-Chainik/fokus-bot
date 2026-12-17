@@ -5,7 +5,7 @@
 на правило: «Смена Боброво — 14 дней × 3 ч, ставка группы 1400 ₽/ч», «ЮБ сад ХГ — 10 занятий, ставка педагога
 1700 ₽/ч = 1700 ₽ за 60 мин», «ХГ Индивидуальные — 50 % от сбора 23 400 ₽». Внутри строки — занятия по датам.
 Чистая функция: имена групп и учеников приходят параметрами, суммы — из строк SalaryService, правило —
-из `billing_service.salary_rule` (та же логика, что `calc_earned`).
+из `billing_service.salary_rule` и `salary_service.earns_full_price`.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from bot.models.enums import LessonType
 from bot.services.billing_service import salary_rule
+from bot.services.salary_service import earns_full_price
 from bot.utils.attendees import parse_attendees
 from bot.utils.constants import MINUTES_PER_UNIT
 from bot.utils.groups import lesson_group_title
@@ -196,7 +197,7 @@ def summarize(lines, lessons: dict, teacher, group_names: dict, student_names: d
         if r.kind == "shift":
             rate45 = next(iter(r._rates))
             r.rule = f"{rate_text(rate45)} за время смены · группы внахлёст считаются один раз"
-        elif r.kind in ("group", "individual"):
+        elif r.kind in ("group", "individual") and not r.rule:
             r.rule = _rate_rule(r)
         elif r.kind == "revenue_share":
             r.rule = f"{r._percent} % от сбора с учениц · сбор {_fmt(r._revenue)} ₽"
@@ -212,8 +213,13 @@ def _add_lesson(row, ln, ls, teacher, group_names: dict, student_names: dict) ->
         r = row("other", "individual", "Занятия")
         r.add(SummaryItem(ln.date, ln.label, ln.minutes, ln.amount, ln.lesson_id))
         return
-    rule = salary_rule(ls.type, ls.duration_min, teacher, ls.group_id or "", ls.attendees, ls.date)
     label = _lesson_label(ls, group_names, student_names)
+    if earns_full_price(ls):
+        r = row("ind:full", "individual", "Индивидуальные и парные")
+        r.rule = "100 % от сбора"
+        r.add(SummaryItem(ln.date, label, ls.duration_min, ln.amount, ls.lesson_id))
+        return
+    rule = salary_rule(ls.type, ls.duration_min, teacher, ls.group_id or "", ls.attendees, ls.date)
     if rule.kind == "share":
         r = row(f"rshare:{ls.group_id}", "revenue_share", group_names.get(ls.group_id, label), ls.group_id)
         r._percent, r._revenue = rule.percent, r._revenue + rule.revenue

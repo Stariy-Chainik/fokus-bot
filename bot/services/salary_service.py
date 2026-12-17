@@ -22,8 +22,9 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
+from bot.models import Lesson, Teacher
 from bot.models.enums import LessonType
-from bot.services.billing_service import calc_earned
+from bot.services.billing_service import build_billing_rows, calc_earned, round_month
 from bot.services.rate_history import effective_rates
 from bot.utils.constants import MINUTES_PER_UNIT
 
@@ -70,6 +71,31 @@ def shift_minutes(present: set[str], shift_map: dict[str, tuple[int, int]]) -> i
     return total
 
 
+def earns_full_price(lesson: Lesson) -> bool:
+    """Река получает стоимость соло Зотова и Рычковой и их совместных уроков."""
+    if lesson.teacher_id != "TCH-0001" or lesson.date < "2026-12-01" or lesson.type != LessonType.INDIVIDUAL:
+        return False
+    slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
+    ids = [sid for sid in slots if sid]
+    participants = set(ids)
+    return bool(ids) and len(ids) == len(participants) and participants <= {"STU-0030", "STU-0332"}
+
+
+def _full_price_amounts(teacher: Teacher, lessons: list[Lesson]) -> dict[str, int]:
+    """Суммируем доли до переноса на плательщика, с тем же округлением, что в счетах."""
+    rows = [r for ls in lessons if earns_full_price(ls) for r in build_billing_rows(ls, teacher)]
+    amounts: dict[str, int] = defaultdict(int)
+    for row in round_month(rows):
+        amounts[row.lesson_id] += row.amount
+    return amounts
+
+
+def _lesson_pay(ls: Lesson, teacher: Teacher, full_prices: dict[str, int]) -> int:
+    if ls.lesson_id in full_prices:
+        return full_prices[ls.lesson_id]
+    return calc_earned(ls.type, ls.duration_min, teacher, ls.group_id, ls.attendees, ls.date)
+
+
 def compute_salary_lines(
     teacher, lessons: list, overrides: dict[str, tuple[int, str]] | None = None,
     shift_map: dict[str, tuple[int, int]] | None = None, shift_label: str = "Смена",
@@ -81,6 +107,7 @@ def compute_salary_lines(
     overrides = overrides or {}
     lines: list[SalaryLine] = []
     present_by_day: dict[str, set[str]] = defaultdict(set)
+    full_prices = _full_price_amounts(teacher, lessons)
 
     for ls in sorted(lessons, key=lambda x: x.date):
         if ls.type == LessonType.GROUP and settings.subscription_share(ls.group_id, ls.date) is not None:
@@ -90,9 +117,7 @@ def compute_salary_lines(
         in_shift = ls.type == LessonType.GROUP and ls.group_id in shift_map
         if in_shift:
             present_by_day[ls.date].add(ls.group_id)
-        amount = 0 if in_shift else calc_earned(
-            ls.type, ls.duration_min, teacher, ls.group_id, ls.attendees, ls.date,
-        )
+        amount = 0 if in_shift else _lesson_pay(ls, teacher, full_prices)
         lines.append(SalaryLine(
             date=ls.date, kind="in_shift" if in_shift else "lesson",
             label="", minutes=ls.duration_min, amount=amount,
@@ -182,6 +207,21 @@ class SalaryService:
             out.append(SalaryLine(date=f"{month}-01", kind="share", label=label, minutes=0, amount=amount,
                                   group_id=gid))
         return out
+
+    async def lesson_amounts(self, lessons: list[Lesson], teachers: dict[str, Teacher]) -> dict[str, int]:
+        """В карточке и журнале учитываем месячное округление даже при выборе одного дня."""
+        months = {(ls.teacher_id, ls.date[:7]) for ls in lessons
+                  if ls.teacher_id in teachers and earns_full_price(ls)}
+        full_prices: dict[str, int] = {}
+        for tid, month in months:
+            monthly = await self._lesson_repo.get_by_teacher_and_period(tid, month)
+            full_prices.update(_full_price_amounts(teachers[tid], monthly))
+        return {ls.lesson_id: _lesson_pay(ls, teachers[ls.teacher_id], full_prices)
+                for ls in lessons if ls.teacher_id in teachers}
+
+    async def lesson_amount(self, lesson: Lesson, teacher: Teacher) -> int:
+        amounts = await self.lesson_amounts([lesson], {teacher.teacher_id: teacher})
+        return amounts[lesson.lesson_id]
 
     async def lines_for(self, teacher, period: str) -> list[SalaryLine]:
         """period: YYYY-MM (месяц) или YYYY-MM-DD (день — строки только этой даты, без премий)."""

@@ -437,6 +437,7 @@ def student_routes(
         mine = [ls for ls in await lesson_repo.get_by_teacher_and_period(teacher.teacher_id, ym)
                 if sid in (ls.student_1_id, ls.student_2_id, ls.student_3_id, ls.student_4_id)
                 or sid in [e.student_id for e in parse_attendees(ls.attendees or "")]]
+        amounts = await dp["salary_service"].lesson_amounts(mine, {teacher.teacher_id: teacher})
         names = {x.student_id: x.name for x in await student_repo.get_all(include_archived=True)}
         gids = await student_group_repo.get_groups_for_student(sid)
         own_visible = await own_group_ids(teacher)
@@ -471,7 +472,7 @@ def student_routes(
             "groupIds": [g for g in gids if g in own_visible],
             "subscriptions": subscriptions,
             "period": ym,
-            "lessons": [lesson_brief(ls, teacher, groups_map, names)
+            "lessons": [lesson_brief(ls, teacher, groups_map, names, amounts[ls.lesson_id])
                         for ls in sorted(mine, key=lambda x: x.date)],
         })
 
