@@ -4,9 +4,14 @@
 статус «получена», кнопка у администратора, напоминание педагогу за прошлый месяц."""
 import asyncio
 
+import pytest
+
+from bot.api.teacher import direct_amount
 from bot.services import hall_rent
-from config.settings import settings
-from tests.fakes import mk_lesson, mk_student
+from bot.services.billing_service import build_billing_rows
+from bot.services.payment_ledger import direct_pay_rows
+from config.settings import Settings, settings
+from tests.fakes import mk_lesson, mk_student, mk_teacher
 from tests.test_admin_api import ADMIN_TG, YM, _call as admin_call, api as admin_api  # noqa: F401
 from tests.test_teacher_api import _call as teacher_call, api as teacher_api  # noqa: F401
 
@@ -23,6 +28,38 @@ def _add_petrova_lesson(dp, day=20, duration=90):
     teacher = dp["teacher_repo"].items[0]
     dp["lesson_repo"].items.append(mk_lesson("LES-P", teacher, f"{YM}-{day:02d}", duration=duration,
                                              students=[("STU-0002", "Петрова Анна")]))
+
+
+@pytest.mark.parametrize("sid", ["STU-0012", "STU-0320"])
+def test_kletsova_personal_tariffs_from_december(admin_api, monkeypatch, sid):  # noqa: F811
+    """Мадатова и Филатова: цена за 45 минут, аренда за каждый начатый час."""
+    app, dp = admin_api
+    teacher = mk_teacher("TCH-0002", "Клецова Ангелина")
+    dp["teacher_repo"].items.append(teacher)
+    monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)
+    monkeypatch.setattr(settings, "hall_rent_per_lesson", "TCH-0002:500")
+    for field in ("student_lesson_rates", "hall_rent_student_rates"):
+        monkeypatch.setattr(settings, field, Settings.model_fields[field].default)
+    monkeypatch.setattr(settings, "student_lesson_prices", "")
+    monkeypatch.setattr(settings, "student_discounts", "")
+    students = [(sid, "Ученица")]
+    lessons = [mk_lesson(f"LES-K{minutes}", teacher, f"2026-12-0{day}", duration=minutes, students=students)
+               for day, minutes in enumerate((45, 60, 90), 1)]
+    dp["lesson_repo"].items.extend(lessons)
+    parent = direct_pay_rows(sid, lessons, {teacher.teacher_id: teacher})[0]
+    assert [row.amount for row in parent.lessons] == [2600, 3467, 5200]
+    assert [direct_amount(ls, teacher) - hall_rent.lesson_rent(ls) for ls in lessons] == [1800, 2667, 3600]
+    assert all(not build_billing_rows(ls, teacher) for ls in lessons)
+    previous = mk_lesson("LES-NOV", teacher, "2026-11-30", students=students)
+    assert (direct_amount(previous, teacher), hall_rent.lesson_rent(previous)) == (2000, 500)
+    status, unit = admin_call(app, "GET", "/api/admin/profit/unit?key=t:TCH-0002&ym=2026-12")
+    assert status == 200
+    assert {x["durationMin"]: x["rent"] for x in unit["lessons"]} == {45: 800, 60: 800, 90: 1600}
+    assert (unit["income"], unit["salary"], unit["profit"]) == (3200, 0, 3200)
+    economy = admin_call(app, "GET", "/api/admin/lessons/LES-K90")[1]["economy"]
+    assert (economy["rent"], economy["salary"], economy["profit"]) == (1600, 0, 1600)
+    rent = admin_call(app, "GET", "/api/admin/salaries/TCH-0002?ym=2026-12")[1]["rent"]
+    assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
 
 
 def test_rent_per_student_and_status(admin_api, monkeypatch):  # noqa: F811
