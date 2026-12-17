@@ -144,16 +144,15 @@ def personal_tariff_for(lesson: Lesson) -> PersonalTariff | None:
     """Личная доля по составу урока. Для пары с Зотовым действует отдельное соглашение."""
     if lesson.type != LessonType.INDIVIDUAL or lesson.date < "2026-12-01":
         return None
-    if lesson.teacher_id not in {"TCH-0002", "TCH-0007"}:
+    if lesson.teacher_id not in {"TCH-0001", "TCH-0002", "TCH-0007"}:
         return None
     polina = "STU-0332"
     slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
     ids = [sid for sid in slots if sid]
-    if lesson.teacher_id == "TCH-0007":  # Хуснутдинов — только соло, без изменения аренды
-        return PersonalTariff(polina, rate_per_45=3200) if ids == [polina] else None
     if ids == [polina]:
-        return PersonalTariff(polina, rate_per_45=3200, hourly_rent=800)
-    if len(ids) == 2 and ids.count(polina) == 1 and "STU-0030" not in ids:
+        rent = 800 if lesson.teacher_id == "TCH-0002" else None
+        return PersonalTariff(polina, rate_per_45=3200, hourly_rent=rent)
+    if lesson.teacher_id == "TCH-0002" and len(ids) == 2 and ids.count(polina) == 1 and "STU-0030" not in ids:
         return PersonalTariff(polina, rate_per_45=1600, hourly_rent=800)
     return None
 

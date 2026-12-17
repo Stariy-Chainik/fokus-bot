@@ -105,11 +105,16 @@ def test_personal_direct_price_keeps_school_billing_empty_and_rent_unchanged(agr
     assert lesson_rent(agreement) == 800
 
 
-def test_polina_solo_at_nazar_from_december(monkeypatch):
-    teacher = replace(_teacher(rate_for_teacher=1900, rate_for_student=2600), teacher_id="TCH-0007")
+@pytest.mark.parametrize("teacher_id, teacher_rate, student_rate, anton_share", [
+    ("TCH-0001", 2500, 2500, 1250),
+    ("TCH-0007", 1900, 2600, 1300),
+])
+def test_polina_solo_at_reka_and_khusnutdinov_from_december(monkeypatch, teacher_id, teacher_rate, student_rate, anton_share):
+    teacher = replace(_teacher(rate_for_teacher=teacher_rate, rate_for_student=student_rate), teacher_id=teacher_id)
     polina, anton = "STU-0332", "STU-0030"
-    monkeypatch.setattr(settings, "student_lesson_prices", "TCH-0007:STU-0332:1600:2026-11-09")
-    monkeypatch.setattr(settings, "pair_lesson_prices", "TCH-0007:STU-0030:1300:STU-0332:1600:2026-11-09")
+    monkeypatch.setattr(settings, "student_lesson_prices", f"{teacher_id}:{polina}:1600:2026-11-09")
+    monkeypatch.setattr(settings, "pair_lesson_prices", f"{teacher_id}:{anton}:{anton_share}:{polina}:1600:2026-11-09")
+    monkeypatch.setattr(settings, "owner_teacher_ids", "TCH-0001")
     monkeypatch.setattr(settings, "student_discounts", "")
     monkeypatch.setattr(settings, "month_rounding_since", "2026-09")
     solo = _lesson(date="2026-12-01", teacher_id=teacher.teacher_id, duration_min=90, student_1_id=polina)
@@ -122,11 +127,13 @@ def test_polina_solo_at_nazar_from_december(monkeypatch):
         assert amounts(lesson) == [price]
         assert amounts(replace(lesson, date="2026-11-30")) == [1600]
         profit = calculate_profit_lesson(lesson, teacher)
-        assert (profit.income, profit.salary, profit.rent) == (price, round(1900 * mins / 45), 0)
+        assert (profit.income, profit.rent) == (price, 0)
+        earned = round(teacher_rate * mins / 45)
+        assert (profit.salary, profit.owner_income) == ((0, earned) if teacher_id == "TCH-0001" else (earned, 0))
     assert amounts(replace(solo, student_1_id=None, student_4_id=polina)) == [6400]
-    assert amounts(replace(solo, student_1_id=anton)) == [5200]
-    assert amounts(replace(solo, student_2_id=anton)) == [1600, 1300]
-    assert amounts(replace(solo, student_2_id="STU-OTHER")) == [1600, 2600]
+    assert amounts(replace(solo, student_1_id=anton)) == [2 * student_rate]
+    assert amounts(replace(solo, student_2_id=anton)) == [1600, anton_share]
+    assert amounts(replace(solo, student_2_id="STU-OTHER")) == [1600, student_rate]
     assert amounts(replace(solo, type=LessonType.GROUP, attendees=f"{polina}:90:900")) == [900]
     rows = [build_billing_rows(replace(solo, date=f"2026-12-0{d}", lesson_id=f"L{d}", duration_min=60), teacher)[0]
             for d in (1, 2, 3)]
