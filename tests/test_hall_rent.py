@@ -62,6 +62,36 @@ def test_kletsova_personal_tariffs_from_december(admin_api, monkeypatch, sid):  
     assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
 
 
+def test_polina_solo_from_december_only_at_kletsova(admin_api, monkeypatch):  # noqa: F811
+    app, dp = admin_api
+    teacher = mk_teacher("TCH-0002", "Клецова Ангелина")
+    dp["teacher_repo"].items.append(teacher)
+    polina = "STU-0332"
+    monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)
+    monkeypatch.setattr(settings, "hall_rent_per_lesson", "TCH-0002:500")
+    monkeypatch.setattr(settings, "student_lesson_prices", "TCH-0002:STU-0332:1600:2026-11-09,TCH-0001:STU-0332:1600:2026-11-09")
+    lessons = [mk_lesson(f"LES-S{mins}", teacher, f"2026-12-{day:02d}", duration=mins, students=[(polina, "Полина")])
+               for day, mins in [(1, 45), (12, 60), (17, 90)]]
+    dp["lesson_repo"].items.extend(lessons)
+    parent = direct_pay_rows(polina, lessons, {teacher.teacher_id: teacher})[0]
+    assert [x.amount for x in parent.lessons] == [3200, 4267, 6400]
+    assert [direct_amount(ls, teacher) - hall_rent.lesson_rent(ls) for ls in lessons] == [2400, 3467, 4800]
+    assert all(not build_billing_rows(ls, teacher) for ls in lessons)
+    status, unit = admin_call(app, "GET", "/api/admin/profit/unit?key=t:TCH-0002&ym=2026-12")
+    assert status == 200 and [x["rent"] for x in unit["lessons"]] == [800, 800, 1600]
+    assert (unit["income"], unit["salary"], unit["profit"]) == (3200, 0, 3200)
+    rent = admin_call(app, "GET", "/api/admin/salaries/TCH-0002?ym=2026-12")[1]["rent"]
+    assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
+
+    before = mk_lesson("LES-N", teacher, "2026-11-30", duration=90, students=[(polina, "Полина")])
+    assert (direct_amount(before, teacher), hall_rent.lesson_rent(before)) == (1600, 1000)
+    anton = mk_lesson("LES-A", teacher, "2026-12-01", duration=90, students=[("STU-0030", "Антон")])
+    assert (direct_amount(anton, teacher), hall_rent.lesson_rent(anton)) == (4000, 1000)
+    other = dp["teacher_repo"].items[0]
+    solo = mk_lesson("LES-R", other, "2026-12-01", duration=90, students=[(polina, "Полина")])
+    assert [r.amount for r in build_billing_rows(solo, other)] == [1600]
+
+
 def test_kletsova_pair_direct_pay_and_rent_across_december(admin_api, monkeypatch):  # noqa: F811
     app, dp = admin_api
     teacher = mk_teacher("TCH-0002", "Клецова Ангелина")

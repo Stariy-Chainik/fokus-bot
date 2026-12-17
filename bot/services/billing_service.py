@@ -133,6 +133,22 @@ def discounted(amount: int, student_id: str, date_or_period: str) -> int:
     return round(amount * (100 - pct) / 100) if pct else amount
 
 
+@dataclass(frozen=True)
+class SoloTariff:
+    rate_per_45: int
+    hourly_rent: int
+
+
+def solo_tariff_for(lesson: Lesson) -> SoloTariff | None:
+    """Особые условия Полины у Клецовой действуют только без партнёров."""
+    if lesson.type != LessonType.INDIVIDUAL or lesson.teacher_id != "TCH-0002" or lesson.date < "2026-12-01":
+        return None
+    slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
+    if [sid for sid in slots if sid] == ["STU-0332"]:
+        return SoloTariff(rate_per_45=3200, hourly_rent=800)
+    return None
+
+
 def student_lesson_price(teacher_id: str, student_id: str, lesson_date: str) -> int | None:
     """Согласованная личная цена за целый урок (STUDENT_LESSON_PRICES), без деления на участников."""
     from config.settings import settings
@@ -153,6 +169,11 @@ def student_lesson_price(teacher_id: str, student_id: str, lesson_date: str) -> 
 def build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool = False) -> list[Billing]:
     """Начисления ученикам за занятие; поверх расчёта — постоянная скидка ученика (STUDENT_DISCOUNTS)."""
     rows = _build_billing_rows(lesson, teacher, include_direct)
+    if rows and (solo := solo_tariff_for(lesson)) is not None:
+        # Условия соло приоритетнее прежней фиксированной цены за целое занятие.
+        rows[0].exact = solo.rate_per_45 * lesson.duration_min / MINUTES_PER_UNIT
+        rows[0].amount = round(rows[0].exact)
+        return rows
     from bot.services.pair_pricing import agreement_for
     agreement = agreement_for(lesson)
     if agreement is not None and agreement.prorated:

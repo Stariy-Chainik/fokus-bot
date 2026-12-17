@@ -119,6 +119,6 @@ def test_kletsova_hourly_rent_only_for_the_exact_pair_from_december(monkeypatch)
 
     assert amounts(pair) == ([3200, 2000], 1600)
     assert amounts(replace(pair, date="2026-11-30")) == ([1600, 1000], 800)
-    assert amounts(replace(pair, student_2_id=None)) == ([1600], 1000)
+    assert amounts(replace(pair, student_2_id=None)) == ([6400], 1600)
     assert amounts(replace(pair, student_2_id="STU-OTHER")) == ([1600, 2000], 1000)
     assert amounts(replace(pair, student_3_id="STU-OTHER")) == ([1600, 1333, 1333], 1000)
