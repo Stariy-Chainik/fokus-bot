@@ -1,4 +1,4 @@
-"""Согласованные доли конкретной пары за целое занятие, независимо от минут.
+"""Согласованные доли конкретной пары за занятие или пропорционально времени.
 
 PAIR_LESSON_PRICES: teacher:student1:amount1:student2:amount2:since[:rent].
 Состав пары должен совпасть полностью; since — дата YYYY-MM-DD включительно.
@@ -11,20 +11,31 @@ from datetime import date
 
 from bot.models import Lesson
 from bot.models.enums import LessonType
+from bot.utils.constants import MINUTES_PER_UNIT
 from config.settings import settings
+
+_ANTON = "STU-0030"
+_POLINA = "STU-0332"
+# Дата перехода на оплату по времени, ставка Антона за 45 минут, аренда за начатый час.
+_PAIR_RATES = {
+    "TCH-0002": ("2026-12-01", 1000, 800),   # Клецова
+}
 
 
 @dataclass(frozen=True)
 class PairPrice:
     amounts: dict[str, int]
-    rent: int | None = None
+    rent: int | None = None  # фиксированная аренда за урок из PAIR_LESSON_PRICES
+    prorated: bool = False
+    hourly_rent: int | None = None
 
 
 def agreement_for(lesson: Lesson) -> PairPrice | None:
     if lesson.type != LessonType.INDIVIDUAL:
         return None
     ids = [s for s in (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id) if s]
-    if len(ids) != 2 or len(set(ids)) != 2:
+    participants = set(ids)
+    if len(ids) != 2 or len(participants) != 2:
         return None
     matches: list[tuple[str, PairPrice]] = []
     for chunk in settings.pair_lesson_prices.replace("|", ",").split(","):
@@ -32,7 +43,7 @@ def agreement_for(lesson: Lesson) -> PairPrice | None:
         if len(parts) not in (6, 7):
             continue
         teacher, first, amount1, second, amount2, since = parts[:6]
-        if (teacher != lesson.teacher_id or {first, second} != set(ids)
+        if (teacher != lesson.teacher_id or {first, second} != participants
                 or not amount1.isdigit() or not amount2.isdigit()):
             continue
         try:
@@ -45,4 +56,10 @@ def agreement_for(lesson: Lesson) -> PairPrice | None:
         if price.rent is not None and price.rent > sum(price.amounts.values()):
             continue
         matches.append((since, price))
+    rates = _PAIR_RATES.get(lesson.teacher_id)
+    if rates is not None and participants == {_ANTON, _POLINA} and lesson.date >= rates[0]:
+        start, anton_rate, hourly_rent = rates
+        amounts = {sid: round(rate * lesson.duration_min / MINUTES_PER_UNIT)
+                   for sid, rate in ((_ANTON, anton_rate), (_POLINA, 1600))}
+        matches.append((start, PairPrice(amounts, prorated=True, hourly_rent=hourly_rent)))
     return max(matches, key=lambda row: row[0])[1] if matches else None

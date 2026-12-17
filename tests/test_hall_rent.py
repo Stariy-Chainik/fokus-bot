@@ -62,6 +62,34 @@ def test_kletsova_personal_tariffs_from_december(admin_api, monkeypatch, sid):  
     assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
 
 
+def test_kletsova_pair_direct_pay_and_rent_across_december(admin_api, monkeypatch):  # noqa: F811
+    app, dp = admin_api
+    teacher = mk_teacher("TCH-0002", "Клецова Ангелина")
+    dp["teacher_repo"].items.append(teacher)
+    anton, polina = "STU-0030", "STU-0332"
+    monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)
+    monkeypatch.setattr(settings, "hall_rent_per_lesson", "TCH-0002:500")
+    monkeypatch.setattr(settings, "pair_lesson_prices", "TCH-0002:STU-0030:1000:STU-0332:1600:2026-11-09:800")
+    monkeypatch.setattr(settings, "student_lesson_prices", "TCH-0002:STU-0332:1600:2026-11-09")
+    monkeypatch.setattr(settings, "student_discounts", "STU-0030:10,STU-0332:10")
+    students = [(anton, "Антон"), (polina, "Полина")]
+    lessons = [mk_lesson(f"LES-PAIR-{day}", teacher, f"2026-12-{day:02d}", duration=minutes, students=students)
+               for day, minutes in [(1, 45), (12, 60), (17, 90)]]
+    dp["lesson_repo"].items.extend(lessons)
+    for sid, amounts in [(anton, [1000, 1333, 2000]), (polina, [1600, 2133, 3200])]:
+        parent = direct_pay_rows(sid, lessons, {teacher.teacher_id: teacher})[0]
+        assert [x.amount for x in parent.lessons] == amounts
+    assert all(not build_billing_rows(ls, teacher) for ls in lessons)
+    assert [direct_amount(ls, teacher) - hall_rent.lesson_rent(ls) for ls in lessons] == [1800, 2666, 3600]
+    status, unit = admin_call(app, "GET", "/api/admin/profit/unit?key=t:TCH-0002&ym=2026-12")
+    assert status == 200 and [x["rent"] for x in unit["lessons"]] == [800, 800, 1600]
+    assert (unit["income"], unit["salary"], unit["profit"]) == (3200, 0, 3200)
+    economy = admin_call(app, "GET", "/api/admin/lessons/LES-PAIR-17")[1]["economy"]
+    assert "педагогу 3 600 ₽" in economy["note"] and economy["profit"] == 1600
+    rent = admin_call(app, "GET", "/api/admin/salaries/TCH-0002?ym=2026-12")[1]["rent"]
+    assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
+
+
 def test_rent_per_student_and_status(admin_api, monkeypatch):  # noqa: F811
     app, dp = admin_api
     _direct(monkeypatch)

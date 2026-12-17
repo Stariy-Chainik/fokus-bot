@@ -177,8 +177,8 @@ def lesson_rent(lesson: Lesson) -> int:
     Родители платят такому педагогу напрямую (DIRECT_PAY_TEACHER_IDS), а он
     перечисляет школе за зал ставку HALL_RENT_PER_LESSON за каждый начатый час урока:
     45 и 60 мин — ставка, 90 мин — вдвое (решение владельца 04.10.2026); число учеников не влияет.
-    У отдельных учеников своя ставка (HALL_RENT_STUDENT_RATES, 21.10.2026: Клецова с Моргуновой и Мадатовой
-    Ирой — 800 вместо 500); в паре берётся наибольшая из ставок участников.
+    Явное соглашение пары задаёт аренду за урок или ставку за начатый час.
+    Без соглашения берётся наибольшая из ставок педагога и участников.
     """
     import math
     from config.settings import settings
@@ -191,15 +191,19 @@ def lesson_rent(lesson: Lesson) -> int:
         return 0
     from bot.services.pair_pricing import agreement_for
     agreement = agreement_for(lesson)
-    if agreement is not None and agreement.rent is not None:
-        return agreement.rent
+    hours = max(1, math.ceil((lesson.duration_min or 60) / 60))
+    if agreement is not None:
+        if agreement.rent is not None:
+            return agreement.rent
+        if agreement.hourly_rent is not None:
+            return agreement.hourly_rent * hours
     base = settings.hall_rent_map.get(lesson.teacher_id, 0)
     personal = settings.hall_rent_student_map
     for sid in (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id):
         row = personal.get((lesson.teacher_id, sid)) if sid else None
         if row and rate_active(row[1], lesson.date):      # ставка ученика — с указанного дня или месяца
             base = max(base, row[0])
-    return base * max(1, math.ceil((lesson.duration_min or 60) / 60))
+    return base * hours
 
 
 def is_owner(teacher_id: str) -> bool:

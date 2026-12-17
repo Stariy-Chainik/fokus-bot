@@ -154,13 +154,15 @@ def build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool = 
     """Начисления ученикам за занятие; поверх расчёта — постоянная скидка ученика (STUDENT_DISCOUNTS)."""
     rows = _build_billing_rows(lesson, teacher, include_direct)
     from bot.services.pair_pricing import agreement_for
-    pair_agreed = agreement_for(lesson) is not None
+    agreement = agreement_for(lesson)
+    if agreement is not None and agreement.prorated:
+        return rows  # рассчитанные по времени доли пары уже окончательные
     for row in rows:
         personal = student_lesson_price(lesson.teacher_id, row.student_id, lesson.date) if lesson.type == LessonType.INDIVIDUAL else None
         if personal is not None:
             row.amount, row.exact = personal, 0.0
             continue
-        if pair_agreed:
+        if agreement is not None:
             continue                # явные согласованные доли уже окончательные
         pct = student_discount(row.student_id, row.date)
         if pct:
