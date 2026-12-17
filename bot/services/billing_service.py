@@ -137,16 +137,20 @@ def discounted(amount: int, student_id: str, date_or_period: str) -> int:
 class PersonalTariff:
     student_id: str
     rate_per_45: int
-    hourly_rent: int
+    hourly_rent: int | None = None
 
 
 def personal_tariff_for(lesson: Lesson) -> PersonalTariff | None:
     """Личная доля по составу урока. Для пары с Зотовым действует отдельное соглашение."""
-    if lesson.type != LessonType.INDIVIDUAL or lesson.teacher_id != "TCH-0002" or lesson.date < "2026-12-01":
+    if lesson.type != LessonType.INDIVIDUAL or lesson.date < "2026-12-01":
+        return None
+    if lesson.teacher_id not in {"TCH-0002", "TCH-0007"}:
         return None
     polina = "STU-0332"
     slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
     ids = [sid for sid in slots if sid]
+    if lesson.teacher_id == "TCH-0007":  # Хуснутдинов — только соло, без изменения аренды
+        return PersonalTariff(polina, rate_per_45=3200) if ids == [polina] else None
     if ids == [polina]:
         return PersonalTariff(polina, rate_per_45=3200, hourly_rent=800)
     if len(ids) == 2 and ids.count(polina) == 1 and "STU-0030" not in ids:

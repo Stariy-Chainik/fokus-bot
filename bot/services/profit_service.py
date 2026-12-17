@@ -192,7 +192,7 @@ def lesson_rent(lesson: Lesson) -> int:
     from bot.services.pair_pricing import agreement_for
     hours = max(1, math.ceil((lesson.duration_min or 60) / 60))
     tariff = personal_tariff_for(lesson)
-    if tariff is not None:
+    if tariff is not None and tariff.hourly_rent is not None:
         return tariff.hourly_rent * hours
     agreement = agreement_for(lesson)
     if agreement is not None:
