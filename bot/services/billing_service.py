@@ -134,18 +134,23 @@ def discounted(amount: int, student_id: str, date_or_period: str) -> int:
 
 
 @dataclass(frozen=True)
-class SoloTariff:
+class PersonalTariff:
+    student_id: str
     rate_per_45: int
     hourly_rent: int
 
 
-def solo_tariff_for(lesson: Lesson) -> SoloTariff | None:
-    """Особые условия Полины у Клецовой действуют только без партнёров."""
+def personal_tariff_for(lesson: Lesson) -> PersonalTariff | None:
+    """Личная доля по составу урока. Для пары с Зотовым действует отдельное соглашение."""
     if lesson.type != LessonType.INDIVIDUAL or lesson.teacher_id != "TCH-0002" or lesson.date < "2026-12-01":
         return None
+    polina = "STU-0332"
     slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
-    if [sid for sid in slots if sid] == ["STU-0332"]:
-        return SoloTariff(rate_per_45=3200, hourly_rent=800)
+    ids = [sid for sid in slots if sid]
+    if ids == [polina]:
+        return PersonalTariff(polina, rate_per_45=3200, hourly_rent=800)
+    if len(ids) == 2 and ids.count(polina) == 1 and "STU-0030" not in ids:
+        return PersonalTariff(polina, rate_per_45=1600, hourly_rent=800)
     return None
 
 
@@ -169,16 +174,17 @@ def student_lesson_price(teacher_id: str, student_id: str, lesson_date: str) -> 
 def build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool = False) -> list[Billing]:
     """Начисления ученикам за занятие; поверх расчёта — постоянная скидка ученика (STUDENT_DISCOUNTS)."""
     rows = _build_billing_rows(lesson, teacher, include_direct)
-    if rows and (solo := solo_tariff_for(lesson)) is not None:
-        # Условия соло приоритетнее прежней фиксированной цены за целое занятие.
-        rows[0].exact = solo.rate_per_45 * lesson.duration_min / MINUTES_PER_UNIT
-        rows[0].amount = round(rows[0].exact)
-        return rows
     from bot.services.pair_pricing import agreement_for
     agreement = agreement_for(lesson)
     if agreement is not None and agreement.prorated:
         return rows  # рассчитанные по времени доли пары уже окончательные
+    tariff = personal_tariff_for(lesson)
     for row in rows:
+        if tariff is not None and row.student_id == tariff.student_id:
+            # Ставка уже за долю ученика. Месячное округление сохраняем только для соло.
+            exact = tariff.rate_per_45 * lesson.duration_min / MINUTES_PER_UNIT
+            row.amount, row.exact = round(exact), exact if len(rows) == 1 else 0.0
+            continue
         personal = student_lesson_price(lesson.teacher_id, row.student_id, lesson.date) if lesson.type == LessonType.INDIVIDUAL else None
         if personal is not None:
             row.amount, row.exact = personal, 0.0

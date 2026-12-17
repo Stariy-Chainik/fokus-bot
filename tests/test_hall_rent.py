@@ -92,6 +92,33 @@ def test_polina_solo_from_december_only_at_kletsova(admin_api, monkeypatch):  # 
     assert [r.amount for r in build_billing_rows(solo, other)] == [1600]
 
 
+def test_kletsova_polina_with_another_partner(admin_api, monkeypatch):  # noqa: F811
+    app, dp = admin_api
+    teacher = mk_teacher("TCH-0002", "Клецова Ангелина")
+    dp["teacher_repo"].items.append(teacher)
+    polina, partner = "STU-0332", "STU-OTHER"
+    monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)
+    monkeypatch.setattr(settings, "hall_rent_per_lesson", "TCH-0002:500")
+    monkeypatch.setattr(settings, "student_lesson_prices", "TCH-0002:STU-0332:1600:2026-11-09")
+    monkeypatch.setattr(settings, "student_discounts", "STU-0332:10,STU-OTHER:10")
+    students = [(partner, "Партнёр"), (polina, "Полина")]
+    lessons = [mk_lesson(f"LES-ALT-{mins}", teacher, f"2026-12-0{day}", duration=mins, students=students)
+               for day, mins in enumerate((45, 60, 90), 1)]
+    dp["lesson_repo"].items.extend(lessons)
+    # У партнёра остаётся его доля с остатком от деления и собственной скидкой.
+    for sid, amounts in [(polina, [1600, 2133, 3200]), (partner, [900, 1201, 1800])]:
+        parent = direct_pay_rows(sid, lessons, {teacher.teacher_id: teacher})[0]
+        assert [x.amount for x in parent.lessons] == amounts
+    assert all(not build_billing_rows(ls, teacher) for ls in lessons)
+    assert [direct_amount(ls, teacher) for ls in lessons] == [2500, 3334, 5000]
+    status, unit = admin_call(app, "GET", "/api/admin/profit/unit?key=t:TCH-0002&ym=2026-12")
+    assert status == 200 and [x["rent"] for x in unit["lessons"]] == [800, 800, 1600]
+    assert (unit["income"], unit["salary"], unit["profit"]) == (3200, 0, 3200)
+    rent = admin_call(app, "GET", "/api/admin/salaries/TCH-0002?ym=2026-12")[1]["rent"]
+    assert (rent["lessons"], rent["accrued"], rent["rest"]) == (3, 3200, 3200)
+    assert [(s["id"], s["amount"]) for s in rent["students"]] == [(polina, 3200)]
+
+
 def test_kletsova_pair_direct_pay_and_rent_across_december(admin_api, monkeypatch):  # noqa: F811
     app, dp = admin_api
     teacher = mk_teacher("TCH-0002", "Клецова Ангелина")

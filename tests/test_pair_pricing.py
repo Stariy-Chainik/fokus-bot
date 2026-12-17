@@ -105,7 +105,7 @@ def test_personal_direct_price_keeps_school_billing_empty_and_rent_unchanged(agr
     assert lesson_rent(agreement) == 800
 
 
-def test_kletsova_hourly_rent_only_for_the_exact_pair_from_december(monkeypatch):
+def test_kletsova_polina_rent_and_shares_by_lesson_composition(monkeypatch):
     teacher = replace(_teacher(rate_for_student=2000), teacher_id="TCH-0002")
     monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)
     monkeypatch.setattr(settings, "hall_rent_per_lesson", "TCH-0002:500")
@@ -120,5 +120,15 @@ def test_kletsova_hourly_rent_only_for_the_exact_pair_from_december(monkeypatch)
     assert amounts(pair) == ([3200, 2000], 1600)
     assert amounts(replace(pair, date="2026-11-30")) == ([1600, 1000], 800)
     assert amounts(replace(pair, student_2_id=None)) == ([6400], 1600)
-    assert amounts(replace(pair, student_2_id="STU-OTHER")) == ([1600, 2000], 1000)
+    other = replace(pair, student_2_id="STU-OTHER")
+    assert amounts(other) == ([3200, 2000], 1600)
+    assert amounts(replace(other, date="2026-11-30")) == ([1600, 2000], 1000)
+    assert amounts(replace(other, duration_min=61)) == ([2169, 1355], 1600)
+    assert amounts(replace(other, duration_min=121)) == ([4302, 2689], 2400)
+    assert amounts(replace(other, student_1_id=None, student_4_id="STU-0332")) == ([2000, 3200], 1600)
     assert amounts(replace(pair, student_3_id="STU-OTHER")) == ([1600, 1333, 1333], 1000)
+    monkeypatch.setattr(settings, "student_lesson_prices", settings.student_lesson_prices
+                        + ",TCH-0002:STU-OTHER:1750:2026-12-01,TCH-0001:STU-0332:1600:2026-11-09")
+    assert amounts(other) == ([3200, 1750], 1600)
+    elsewhere = replace(other, teacher_id="TCH-0001")
+    assert [r.amount for r in build_billing_rows(elsewhere, _teacher(rate_for_student=2000))] == [1600, 2000]

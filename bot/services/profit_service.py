@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from bot.models import FinanceEntry, Lesson, Teacher
 from bot.models.enums import LessonType
 
-from .billing_service import build_billing_rows, calc_earned, solo_tariff_for
+from .billing_service import build_billing_rows, calc_earned, personal_tariff_for
 
 
 @dataclass(frozen=True)
@@ -191,9 +191,9 @@ def lesson_rent(lesson: Lesson) -> int:
         return 0
     from bot.services.pair_pricing import agreement_for
     hours = max(1, math.ceil((lesson.duration_min or 60) / 60))
-    solo = solo_tariff_for(lesson)
-    if solo is not None:
-        return solo.hourly_rent * hours
+    tariff = personal_tariff_for(lesson)
+    if tariff is not None:
+        return tariff.hourly_rent * hours
     agreement = agreement_for(lesson)
     if agreement is not None:
         if agreement.rent is not None:
