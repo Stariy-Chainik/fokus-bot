@@ -1249,9 +1249,20 @@ SCREENS['a.group.teachers'] = async ({ id }) => {
   return { title: 'Педагоги группы', html: `<div class="hint" style="margin-bottom:10px">${esc(g.name)}. Группу могут вести несколько педагогов — занятие принадлежит тому, кто его отметил.</div>${list(g.teachers.map(t => `<button class="cell" data-act="groupTeacherToggle" data-p='${esc(JSON.stringify({ gid: id, tid: t.id, assigned: !t.assigned }))}'><span class="mark ${t.assigned ? 'on' : ''}">${t.assigned ? '✓' : ''}</span><span><div class="t">${esc(t.name)}</div></span><span></span></button>`))}` };
 };
 
+function renderOverrideMonths(u) {
+  const { unpaidPast = {}, left } = u.member || {};
+  const months = nextPeriods(3).map(m => [m, MON_NOM[+m.slice(5) - 1]]);
+  const unpaid = Object.keys(unpaidPast).sort().reverse().map(ym => [ym, monthLabel(ym)]);
+  document.getElementById('ovr-months').innerHTML =
+    (left ? '' : chipsAct('ovrMonth', u.ym, months.concat([['*', 'постоянно (только ученику)']]))) +
+    (unpaid.length ? `<div class="eyebrow">Неоплаченные месяцы</div>${chipsAct('ovrMonth', u.ym, unpaid)}` : '');
+}
+
 SCREENS['a.billing'] = async ({ id }) => {
-  const g = await api(`/groups/${id}`);
+  const g = await api(`/groups/${id}?billing=1`);
   const ui = state.ui.bill && state.ui.bill.id === id ? state.ui.bill : (state.ui.bill = { id, mode: g.mode, eff: nextPeriods(2)[1] });
+  const overrideMembers = g.members.filter(m => !m.left || Object.keys(m.unpaidPast || {}).length)
+    .map(({ id, name, unpaidPast, left }) => ({ id, name, unpaidPast, left }));
   const modeItems = [['none', 'без оплаты'], ['per_visit', 'по посещению'], ['subscription', 'абонемент']];
   return { title: 'Биллинг ученикам', html: `
     <div class="hint" style="margin-bottom:8px">${esc(g.name)} · сейчас: ${modeLabel(g.mode)}${g.priceFull ? ' · ' + fmt(g.priceFull) : ''}</div>
@@ -1260,7 +1271,7 @@ SCREENS['a.billing'] = async ({ id }) => {
     ${ui.mode === 'per_visit' ? `${field('b-full', `Цена за посещение (${g.durationFull} мин), ₽`, g.priceFull || '', 'inputmode="numeric"')}${g.durationShort > 0 ? field('b-short', `Короткое занятие (${g.durationShort} мин), ₽ — только детсадовские группы`, g.priceShort || '', 'inputmode="numeric" placeholder="0 — нет"') : ''}<p class="hint">Цена попадает в новые занятия; уже отмеченные хранят свою.</p>` : ''}
     ${ui.mode === 'none' ? '<p class="hint">Занятия отмечаются, но родителям не начисляются.</p>' : ''}
     <div style="margin-top:8px">${btn('💾 Сохранить', 'billSave', { id }, 'sec')}</div>
-    ${g.mode === 'subscription' || ui.mode === 'subscription' ? `<div class="eyebrow">Переопределения цены · ${g.overrides.length}</div>${g.overrides.length ? list(g.overrides.map(o => `<div class="cell static"><span class="lead plain">${o.amount ? '💳' : '🚫'}</span><span><div class="t">${monthLabel(o.periodMonth)} · ${o.studentId ? esc(o.studentName || o.studentId) : 'вся группа'}</div><div class="s">${o.amount ? fmt(o.amount) : 'не начислять'}</div></span><span class="r"><button class="chip" style="padding:2px 8px" data-act="ovrDelete" data-p='${esc(JSON.stringify({ gid: id, periodMonth: o.periodMonth, studentId: o.studentId }))}'>✖</button></span></div>`)) : '<div class="empty">Переопределений нет</div>'}<div style="margin-top:8px">${btn('➕ Переопределение', 'ovrForm', { gid: id, members: g.members.filter(m => !m.left).map(m => [m.id, m.name]) }, 'ghost')}</div><p class="hint">Приоритет: ученик/месяц → постоянное правило ученика → группа/месяц → цена группы. 0 = не начислять.</p>` : ''}` };
+    ${g.mode === 'subscription' || ui.mode === 'subscription' ? `<div class="eyebrow">Переопределения цены · ${g.overrides.length}</div>${g.overrides.length ? list(g.overrides.map(o => `<div class="cell static"><span class="lead plain">${o.amount ? '💳' : '🚫'}</span><span><div class="t">${monthLabel(o.periodMonth)} · ${o.studentId ? esc(o.studentName || o.studentId) : 'вся группа'}</div><div class="s">${o.amount ? fmt(o.amount) : 'не начислять'}</div></span><span class="r">${o.locked ? '🔒' : `<button class="chip" style="padding:2px 8px" data-act="ovrDelete" data-p='${esc(JSON.stringify({ gid: id, periodMonth: o.periodMonth, studentId: o.studentId }))}'>✖</button>`}</span></div>`)) : '<div class="empty">Переопределений нет</div>'}<div style="margin-top:8px">${btn('➕ Переопределение', 'ovrForm', { gid: id, members: overrideMembers }, 'ghost')}</div><p class="hint">Приоритет: ученик/месяц → постоянное правило ученика → группа/месяц → цена группы. 0 = не начислять.</p>` : ''}` };
 };
 
 SCREENS['a.member'] = async ({ gid, sid, name, joined, left }) => ({ title: 'Месяцы членства', html: `<div class="card pad"><div style="font-weight:800">${esc(name)}</div><div class="hint">Абонемент начисляется с месяца вступления и до месяца ухода (не включая).</div></div><div class="eyebrow">Вступил с</div>${chipsAct('memberJoined', joined || '', [['', 'с начала'], ...lastPeriods(6).reverse().map(m => [m, MON_NOM[+m.slice(5) - 1]])], { gid, sid })}<div class="eyebrow">Ушёл с</div>${chipsAct('memberLeft', left || '', [['', 'не ушёл'], ...nextPeriods(3).map(m => [m, MON_NOM[+m.slice(5) - 1]])], { gid, sid })}` });
@@ -1323,10 +1334,59 @@ Object.assign(ACT, {
   billMode: ({ v }) => { state.ui.bill.mode = v; render(); },
   billEff: ({ v }) => { state.ui.bill.eff = v; render(); },
   billSave: async ({ id }) => { const ui = state.ui.bill; const body = { mode: ui.mode }; if (ui.mode !== 'none') { body.priceFull = +val('b-full') || 0; if (!body.priceFull) { toast('Укажите цену'); return; } } if (ui.mode === 'per_visit') body.priceShort = +val('b-short') || 0; if (ui.mode === 'subscription') body.effectivePeriod = ui.eff; try { const r = await api(`/groups/${id}/billing`, { method: 'PUT', body }); state.ui.bill = null; back(); toast(`Сохранено${r.pinned ? ` · прошлых месяцев зафиксировано: ${r.pinned}` : ''}`); } catch (e) { toast(errText(e)); } },
-  ovrForm: ({ gid, members }) => { state.ui.ovr = { gid, sid: '', ym: lastPeriods(1)[0] }; const render_ = () => { const u = state.ui.ovr; return `<h3>Переопределение цены</h3><div class="eyebrow">Кому</div><select class="search" id="ovr-s"><option value="">вся группа</option>${members.map(([id, n]) => `<option value="${id}" ${u.sid === id ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select><div class="eyebrow">Месяц</div>${chipsAct('ovrMonth', u.ym, [...lastPeriods(1), ...nextPeriods(3).slice(1)].map(m => [m, MON_NOM[+m.slice(5) - 1]]).concat([['*', 'постоянно (только ученику)']]))}${field('ovr-a', 'Сумма, ₽ (0 — не начислять)', '0', 'inputmode="numeric"')}<div style="margin-top:12px">${btn('💾 Сохранить', 'ovrSave', {})}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`; }; state.ui.ovrRender = render_; sheet(render_()); },
-  ovrMonth: ({ v }) => { state.ui.ovr.ym = v; state.ui.ovr.sid = val('ovr-s'); const a = val('ovr-a'); closeSheet(); sheet(state.ui.ovrRender()); const f = document.getElementById('ovr-a'); if (f) f.value = a; },
-  ovrSave: async () => { const u = state.ui.ovr; const sid = val('ovr-s') || null; const amount = +val('ovr-a') || 0; if (u.ym === '*' && !sid) { toast('«Постоянно» — только для конкретного ученика'); return; } try { await api(`/groups/${u.gid}/overrides`, { method: 'PUT', body: { periodMonth: u.ym, studentId: sid, amount } }); closeSheet(); render(); toast(amount ? `Цена ${fmt(amount)}` : 'Освобождение сохранено'); } catch (e) { toast(errText(e)); } },
-  ovrDelete: async ({ gid, periodMonth, studentId }) => { try { await api(`/groups/${gid}/overrides`, { method: 'DELETE', body: { periodMonth, studentId } }); render(); toast('Переопределение снято'); } catch (e) { toast(errText(e)); } },
+  ovrForm: ({ gid, members }) => {
+    state.ui.ovr = { gid, ym: lastPeriods(1)[0] };
+    sheet(`<h3>Переопределение цены</h3><div class="eyebrow">Кому</div>
+      <select class="search" id="ovr-s"><option value="">вся группа</option>${members.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
+      <div class="eyebrow">Месяц</div><div id="ovr-months"></div>
+      ${field('ovr-a', 'Сумма, ₽ (0 — не начислять)', '0', 'inputmode="numeric"')}
+      <div style="margin-top:12px">${btn('💾 Сохранить', 'ovrSave', {})}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`);
+    document.getElementById('ovr-s').onchange = () => {
+      const u = state.ui.ovr;
+      const wasPast = u.member?.unpaidPast?.[u.ym] != null;
+      u.member = members.find(m => m.id === val('ovr-s'));
+      // После смены ученика не переносим цену и месяц старого долга на другой счёт.
+      if (wasPast || u.member?.left) {
+        u.ym = '';
+        document.getElementById('ovr-a').value = '';
+      }
+      renderOverrideMonths(u);
+    };
+    renderOverrideMonths(state.ui.ovr);
+  },
+  ovrMonth: ({ v }) => {
+    const u = state.ui.ovr;
+    const past = u.member?.unpaidPast || {};
+    const input = document.getElementById('ovr-a');
+    if (past[v] != null) input.value = String(past[v]);
+    else if (past[u.ym] != null) input.value = '';
+    u.ym = v;
+    renderOverrideMonths(u);
+  },
+  ovrSave: async () => {
+    const u = state.ui.ovr;
+    if (u.saving) return;
+    const sid = val('ovr-s') || null;
+    const raw = val('ovr-a').trim();
+    if (!u.ym) { toast('Выберите месяц'); return; }
+    if (u.ym === '*' && !sid) { toast('«Постоянно» — только для конкретного ученика'); return; }
+    if (!/^\d+$/.test(raw)) { toast('Введите сумму в рублях'); return; }
+    const amount = Number(raw);
+    u.saving = true;
+    try {
+      await api(`/groups/${u.gid}/overrides`, { method: 'PUT', body: { periodMonth: u.ym, studentId: sid, amount } });
+      closeSheet(); render(); toast(amount ? `Цена ${fmt(amount)}` : 'Освобождение сохранено');
+    } catch (e) {
+      if (e.status === 409) { closeSheet(); render(); }
+      toast(e.data?.message || errText(e));
+    } finally { u.saving = false; }
+  },
+  ovrDelete: async ({ gid, periodMonth, studentId }) => {
+    try {
+      await api(`/groups/${gid}/overrides`, { method: 'DELETE', body: { periodMonth, studentId } });
+      render(); toast('Переопределение снято');
+    } catch (e) { if (e.status === 409) render(); toast(e.data?.message || errText(e)); }
+  },
   nsGroup: ({ g }) => { const s = state.ui.ns.groups; s.has(g) ? s.delete(g) : s.add(g); state.ui.ns.name = val('ns-name'); render(); },
   studentAdd: async () => { const name = val('ns-name').trim(); if (!name) { toast('Введите имя'); return; } try { const r = await api('/students', { method: 'POST', body: { name, groupIds: [...state.ui.ns.groups] } }); state.ui.ns = null; state.stack.pop(); go('a.student', { id: r.id }); toast('Ученик создан'); } catch (e) { toast(errText(e)); } },
   studentRename: ({ id, name }) => sheet(`<h3>Переименовать</h3>${field('rn', 'Новое имя', name)}<p class="hint">В прошлых занятиях и счетах останется старое написание — так устроен бот.</p><div style="margin-top:12px">${btn('💾 Сохранить', 'doStudentRename', { id })}${btn('Отмена', 'closeSheet', {}, 'ghost')}</div>`),

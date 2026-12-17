@@ -11,11 +11,12 @@ import logging
 
 from aiohttp import web
 
-from bot.models.enums import GroupBillingMode, StudentGroupTier
+from bot.models.enums import GroupBillingMode, PaymentStatus, StudentGroupTier
 from bot.services.group_invite import group_invite
 from bot.services.kindergarten import clean_value, is_kindergarten_group
 from bot.services import birthdays, dance_rank
 from bot.services.membership import leave_group
+from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX, payment_lock
 from bot.services.student_archive import archive_preview, archive_student, unarchive_student
 from bot.services.student_service import TierToggleError
 from bot.utils.dates import current_period
@@ -147,6 +148,20 @@ def register_manage_routes(app: web.Application, dp, guard, prefix: str, bot=Non
                       "studentName": students[o.student_id].name if o.student_id in students else None, "amount": o.amount}
                      for o in await override_repo.get_for_group(gid)]
         overrides.sort(key=lambda o: (o["periodMonth"] != "*", o["periodMonth"], o["studentName"] or ""))
+        if request.query.get("billing") == "1" and g.billing_mode == GroupBillingMode.SUBSCRIPTION:
+            # Только экран биллинга. Начисления учитывают и месяцы без выставленного счёта.
+            key = f"{SUBSCRIPTION_KEY_PREFIX}{gid}"
+            current = current_period()
+            ledger = await payment_service.compute_ledger_map()
+            unpaid: dict[str, dict[str, int]] = {}
+            for (sid, item, ym), (amount, paid) in ledger.items():
+                if item == key and ym < current and amount > 0 and not paid:
+                    unpaid.setdefault(sid, {})[ym] = amount
+            for member in members:
+                member["unpaidPast"] = unpaid.get(member["id"], {})
+            for o in overrides:
+                if o["studentId"] and o["periodMonth"] != "*" and o["periodMonth"] < current:
+                    o["locked"] = bool(ledger.get((o["studentId"], key, o["periodMonth"]), (0, 0))[1])
         from bot.services.payment_breakdown import group_pay_block
         pay = await group_pay_block(dp, g, [m["id"] for m in members if not m["left"]])   # кто оплатил ✅/🟡/⬜
         return _json({
@@ -256,14 +271,50 @@ def register_manage_routes(app: web.Application, dp, guard, prefix: str, bot=Non
         logger.info("Mini App: админ %s — биллинг группы %s: %s %s", user.tg_id, gid, mode, body)
         return _json({"ok": True, "pinned": pinned})
 
+    async def past_override(gid: str, period: str, sid: str, amount: int | None) -> web.Response:
+        """Персональная цена за прошлый месяц. None снимает правило, 0 освобождает от оплаты."""
+        student = await student_repo.get_by_id(sid)
+        if student is None:
+            return _json({"error": "not_found"}, status=404)
+        key = f"{SUBSCRIPTION_KEY_PREFIX}{gid}"
+        async with payment_lock(sid, period):
+            # Оплата могла пройти после открытия формы. Не полагаемся на список месяцев клиента.
+            rows = await dp["payment_repo"].get_rows_for(sid, period, key)
+            if any(r.status == PaymentStatus.PAID and r.total_amount > 0 for r in rows):
+                return _json({"error": "subscription_paid", "message": "За этот абонемент уже поступила оплата. "
+                              "Изменить цену нельзя."}, status=409)
+            if amount is None:
+                if not await override_repo.delete(gid, period, sid):
+                    return _json({"ok": False}, status=404)
+            else:
+                ledger = await payment_service.compute_ledger_map()
+                accrued, paid = ledger.get((sid, key, period), (0, 0))
+                if accrued <= 0 or paid:
+                    return _json({"error": "no_subscription", "message": "За этот месяц нет неоплаченного абонемента."},
+                                 status=409)
+                await override_repo.upsert(gid, period, sid, amount)
+            # Обновляем только уже выставленный счёт. При освобождении позиция исчезает из расчёта.
+            pending = next((r for r in rows if r.status == PaymentStatus.PENDING), None)
+            if pending is not None:
+                bill = (await payment_service.ledger_for(student, period, sync_key=key)).get(key)
+                if bill is None and pending.total_amount:
+                    await dp["payment_repo"].update_amount(pending.payment_id, 0, student_id=sid)
+        return _json({"ok": True})
+
     async def override_put(request: web.Request, user) -> web.Response:
         gid = request.match_info["gid"]
         if await group_repo.get_by_id(gid) is None:
             return _json({"error": "not_found"}, status=404)
         body = await _body(request) or {}
         period, sid, amount = body.get("periodMonth"), body.get("studentId") or None, _amount(body.get("amount"))
-        if amount is None or not (period == "*" and sid or _is_period(period)):
+        if amount is None or not isinstance(period, str) or (sid is not None and not isinstance(sid, str)) or not (
+            period == "*" and sid or _is_period(period) and "01" <= period[5:] <= "12"
+        ):
             return _json({"error": "bad_request"}, status=400)
+        if period != "*" and period < current_period():
+            if not sid:
+                return _json({"error": "bad_request", "message": "За прошлый месяц выберите ученика."}, status=400)
+            return await past_override(gid, period, sid, amount)
         if sid and await student_repo.get_by_id(sid) is None:
             return _json({"error": "not_found"}, status=404)
         await override_repo.upsert(gid, period, sid, amount)
@@ -273,8 +324,10 @@ def register_manage_routes(app: web.Application, dp, guard, prefix: str, bot=Non
         gid = request.match_info["gid"]
         body = await _body(request) or {}
         period, sid = body.get("periodMonth"), body.get("studentId") or None
-        if not isinstance(period, str):
+        if not isinstance(period, str) or (sid is not None and not isinstance(sid, str)):
             return _json({"error": "bad_request"}, status=400)
+        if sid and _is_period(period) and period < current_period():
+            return await past_override(gid, period, sid, None)
         ok = await override_repo.delete(gid, period, sid)
         return _json({"ok": ok}, status=200 if ok else 404)
 
