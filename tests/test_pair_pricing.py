@@ -140,6 +140,34 @@ def test_polina_solo_at_reka_and_khusnutdinov_from_december(monkeypatch, teacher
     assert [r.amount for r in round_month(rows)] == [4267, 4266, 4267]
 
 
+@pytest.mark.parametrize("teacher_id, rate", [("TCH-0001", 2500), ("TCH-0007", 2600)])
+def test_polina_with_another_partner_at_reka_and_khusnutdinov(monkeypatch, teacher_id, rate):
+    teacher = replace(_teacher(rate_for_student=rate), teacher_id=teacher_id)
+    polina, other = "STU-0332", "STU-OTHER"
+    monkeypatch.setattr(settings, "student_lesson_prices", f"{teacher_id}:{polina}:1600:2026-11-09")
+    monkeypatch.setattr(settings, "student_discounts", f"{polina}:10,{other}:10")
+    pair = _lesson(date="2026-12-14", teacher_id=teacher_id, student_1_id=polina, student_2_id=other)
+
+    def amounts(ls):
+        return {r.student_id: r.amount for r in round_month(build_billing_rows(ls, teacher))}
+
+    for mins, share in [(45, 1600), (60, 2133), (90, 3200)]:
+        lesson = replace(pair, duration_min=mins)
+        for ls in (lesson, replace(lesson, student_1_id=other, student_2_id=polina)):
+            before = amounts(replace(ls, date="2026-12-13"))
+            assert before[polina] == 1600
+            assert amounts(ls) == {polina: share, other: before[other]}
+            profit = calculate_profit_lesson(ls, teacher)
+            assert (profit.income, profit.rent) == (share + before[other], 0)
+
+    long_lesson = replace(pair, duration_min=90)
+    assert amounts(replace(long_lesson, student_3_id="STU-THIRD"))[polina] == 1600
+    assert amounts(replace(long_lesson, student_2_id=None))[polina] == 6400
+    monkeypatch.setattr(settings, "student_lesson_prices", settings.student_lesson_prices
+                        + f",{teacher_id}:{other}:1750:2026-11-09")
+    assert amounts(replace(long_lesson, student_1_id=None, student_4_id=polina)) == {polina: 3200, other: 1750}
+
+
 def test_kletsova_polina_rent_and_shares_by_lesson_composition(monkeypatch):
     teacher = replace(_teacher(rate_for_student=2000), teacher_id="TCH-0002")
     monkeypatch.setattr(settings, "direct_pay_teacher_ids", teacher.teacher_id)

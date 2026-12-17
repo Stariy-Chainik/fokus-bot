@@ -149,12 +149,14 @@ def personal_tariff_for(lesson: Lesson) -> PersonalTariff | None:
     polina = "STU-0332"
     slots = (lesson.student_1_id, lesson.student_2_id, lesson.student_3_id, lesson.student_4_id)
     ids = [sid for sid in slots if sid]
+    rent = 800 if lesson.teacher_id == "TCH-0002" else None
     if ids == [polina]:
-        rent = 800 if lesson.teacher_id == "TCH-0002" else None
         return PersonalTariff(polina, rate_per_45=3200, hourly_rent=rent)
-    if lesson.teacher_id == "TCH-0002" and len(ids) == 2 and ids.count(polina) == 1 and "STU-0030" not in ids:
-        return PersonalTariff(polina, rate_per_45=1600, hourly_rent=800)
-    return None
+    if len(ids) != 2 or ids.count(polina) != 1 or "STU-0030" in ids:
+        return None
+    if lesson.teacher_id in {"TCH-0001", "TCH-0007"} and lesson.date < "2026-12-14":
+        return None
+    return PersonalTariff(polina, rate_per_45=1600, hourly_rent=rent)
 
 
 def student_lesson_price(teacher_id: str, student_id: str, lesson_date: str) -> int | None:
