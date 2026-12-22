@@ -2,7 +2,7 @@
 import asyncio
 
 from bot.models.enums import GroupBillingMode, LessonType, PaymentStatus
-from bot.services.payment_service import period_collection, subscription_collection
+from bot.services.payment_collection import period_collection, subscription_collection
 from tests.fakes import mk_group, mk_lesson, mk_payment
 from tests.test_admin_api import YM, _call, make_api
 
@@ -35,7 +35,7 @@ def test_admin_home_returns_subscription_chart(monkeypatch):
 
 
 def test_lesson_collection_by_teacher_excludes_subscriptions():
-    from bot.services.payment_service import lesson_collection
+    from bot.services.payment_collection import lesson_collection
     ledger = {
         ("S1", "TCH-1", "2026-10"): (2000, 2000),
         ("S2", "TCH-1", "2026-10"): (1500, 3000),      # переплата не считается

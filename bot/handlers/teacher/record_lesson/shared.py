@@ -104,14 +104,6 @@ async def cb_shared_student_toggle(
 
 
 @router.callback_query(F.data == "pso_confirm", RecordLessonStates.picking_shared_in_group, TeacherOrAdmin())
-async def cb_shared_pso_done(
-    callback: CallbackQuery, state: FSMContext, user: User,
-    teacher_group_repo: TeacherGroupRepository, group_repo: GroupRepository,
-) -> None:
-    await _show_shared_group_picker(callback, state, user, teacher_group_repo, group_repo)
-    await callback.answer()
-
-
 @router.callback_query(F.data == "shared_back_to_groups", TeacherOrAdmin())
 async def cb_shared_back_to_groups(
     callback: CallbackQuery, state: FSMContext, user: User,
@@ -122,19 +114,6 @@ async def cb_shared_back_to_groups(
 
 
 @router.callback_query(F.data == "shared_confirm", RecordLessonStates.picking_shared_in_group)
-async def cb_shared_confirm_from_group(
-    callback: CallbackQuery, state: FSMContext, user: User | None,
-    teacher_repo: TeacherRepository, student_repo: StudentRepository,
-    lesson_service: LessonService,
-) -> None:
-    data = await state.get_data()
-    selected = list(data.get("selected_ids") or [])
-    if not (2 <= len(selected) <= 4):
-        await callback.answer("Нужно от 2 до 4 учеников", show_alert=True)
-        return
-    await _finalize(callback, state, user, teacher_repo, student_repo, lesson_service)
-
-
 @router.callback_query(F.data == "shared_confirm", RecordLessonStates.choosing_shared_group)
 async def cb_shared_confirm(
     callback: CallbackQuery, state: FSMContext, user: User | None,

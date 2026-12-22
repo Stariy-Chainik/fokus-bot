@@ -119,6 +119,17 @@ async def unpaid_for(student, period_month: str, payment_service) -> tuple[int, 
     return sum(u["amount"] for u in unpaid), unpaid
 
 
+async def unpaid_bills_of_parent(students: list, payment_service) -> list:
+    """[(student, period, total)] по текущему и прошлому месяцу — к какому счёту отнести чек без выбора."""
+    out = []
+    for student in students:
+        for period in last_periods(2):
+            total, _ = await unpaid_for(student, period, payment_service)
+            if total > 0:
+                out.append((student, period, total))
+    return out
+
+
 def selected_from(data: dict, student_id: str, period_month: str, unpaid: list) -> list:
     """Выбранные педагоги из FSM-данных (валидные), по умолчанию — все неоплаченные.
 

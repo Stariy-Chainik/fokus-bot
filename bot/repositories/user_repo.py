@@ -3,6 +3,7 @@ from typing import Optional
 from bot.models import User
 from bot.utils import generate_user_id
 from .base import BaseRepository
+from .cells import cell_int_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -13,18 +14,10 @@ def _to_bool(value) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes")
 
 
-def _parse_tg_id(value) -> Optional[int]:
-    """Парсит tg_id из ячейки — Google Sheets может вернуть float (826576855.0)."""
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return None
-
-
 def _row_to_user(row: dict) -> User:
     return User(
         user_id=str(row["user_id"]),
-        tg_id=_parse_tg_id(row["tg_id"]),  # type: ignore[arg-type]  # битая ячейка → None (как и раньше)
+        tg_id=cell_int_or_none(row["tg_id"]),  # type: ignore[arg-type]  # битая ячейка → None (как и раньше)
         is_admin=_to_bool(row.get("is_admin", False)),
         teacher_id=str(row["teacher_id"]) if row.get("teacher_id") else None,
     )

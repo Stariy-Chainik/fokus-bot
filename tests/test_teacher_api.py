@@ -981,7 +981,7 @@ def test_teacher_inbox_credits_no_more_than_rest(api, monkeypatch):
 def test_teacher_telegram_buttons_have_no_overpay(api, monkeypatch):
     """Кнопки заявки в Telegram: у педагога нет «Всё равно зачесть (переплата)», и старая кнопка ничего не зачтёт;
     у администратора выбор остаётся."""
-    from bot.handlers.client.my_bills import payment as pay_mod
+    from bot.handlers.client.my_bills import confirm as pay_mod
     from bot.repositories.pending_action_repo import OPEN
     from tests.fakes import FakeCallbackQuery, FakeMessage
     app, dp, action = _receipt_world(api, monkeypatch)

@@ -92,17 +92,6 @@ def kb_t_partner_candidates(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def kb_t_confirm(
-    confirm_cb: str, cancel_cb: str, confirm_text: str = "✅ Подтвердить",
-) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text=confirm_text, callback_data=confirm_cb),
-            InlineKeyboardButton(text="❌ Отмена", callback_data=cancel_cb),
-        ]
-    ])
-
-
 def kb_shared_group_picker(
     groups: list,
     counts: dict,

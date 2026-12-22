@@ -5,6 +5,7 @@ from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
+from bot.keyboards.calendar import kb_lesson_date
 from bot.models import User
 from bot.repositories import (
     TeacherRepository, StudentRepository,
@@ -19,7 +20,7 @@ from bot.keyboards.teacher import (
 from bot.keyboards.admin import kb_admin_menu
 
 from ._base import router
-from ._base import _date_picker_kb, _header
+from ._base import _header
 from .flows import _start_group_flow, _show_pair_list
 from bot.handlers.filters import TeacherOrAdmin
 
@@ -31,7 +32,7 @@ async def cb_record_lesson_start(callback: CallbackQuery, user: User, state: FSM
     await state.clear()
     await state.set_state(RecordLessonStates.choosing_date)
     await callback.message.edit_text(
-        "<b>Отметить занятие</b>\nВыберите дату:", reply_markup=_date_picker_kb(),
+        "<b>Отметить занятие</b>\nВыберите дату:", reply_markup=kb_lesson_date(),
     )
     await callback.answer()
 
@@ -67,7 +68,7 @@ async def cb_lesson_back(
     if target == "date":
         await state.set_state(RecordLessonStates.choosing_date)
         await callback.message.edit_text(
-            "<b>Отметить занятие</b>\nВыберите дату:", reply_markup=_date_picker_kb(),
+            "<b>Отметить занятие</b>\nВыберите дату:", reply_markup=kb_lesson_date(),
         )
 
     elif target == "kind":

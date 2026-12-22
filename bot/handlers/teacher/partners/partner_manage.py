@@ -5,13 +5,14 @@ from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 
+from bot.keyboards.admin import kb_confirm
 from bot.repositories import (
     StudentRepository,
 )
 from bot.services import TeacherVisibilityService
 from bot.states import PartnerAssignStates, TeacherRenameStudentStates
 from bot.keyboards.teacher import (
-    kb_t_partner_candidates, kb_t_confirm,
+    kb_t_partner_candidates,
 )
 from bot.handlers.filters import TeacherOnly
 from bot.handlers.access import TeacherUser
@@ -118,7 +119,7 @@ async def cb_partner_pick(
     await state.set_state(PartnerAssignStates.confirming)
     await callback.message.edit_text(
         "\n".join(lines),
-        reply_markup=kb_t_confirm("t_confirm_partner", cancel_cb),
+        reply_markup=kb_confirm("t_confirm_partner", cancel_cb),
     )
     await callback.answer()
 
@@ -184,7 +185,7 @@ async def cb_partner_clear_confirm(
     partner_name = partner.name if partner else student.partner_id
     await callback.message.edit_text(
         f"Убрать пару: «{student.name}» ↔ «{partner_name}»?",
-        reply_markup=kb_t_confirm(
+        reply_markup=kb_confirm(
             f"t_confirm_partner_clear:{student_id}", f"t_student_card:{student_id}",
             confirm_text="❌ Убрать",
         ),

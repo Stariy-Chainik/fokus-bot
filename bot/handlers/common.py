@@ -210,7 +210,7 @@ async def cmd_menu(
     await _show_role_menu(message, user, state, role_hint)
 
 
-@router.callback_query(F.data == "mode:admin")
+@router.callback_query(F.data.in_({"mode:admin", "admin:menu"}))
 async def cb_mode_admin(callback: CallbackQuery, user: User | None, state: FSMContext) -> None:
     if user is None or not user.is_admin:
         await callback.answer("Нет доступа", show_alert=True)
@@ -224,7 +224,7 @@ async def cb_mode_admin(callback: CallbackQuery, user: User | None, state: FSMCo
     await callback.answer()
 
 
-@router.callback_query(F.data == "mode:teacher")
+@router.callback_query(F.data.in_({"mode:teacher", "teacher:menu"}))
 async def cb_mode_teacher(callback: CallbackQuery, user: User | None, state: FSMContext) -> None:
     if user is None or not user.teacher_id:
         await callback.answer("Нет доступа", show_alert=True)
@@ -248,34 +248,6 @@ async def cb_mode_family(
     if not ok:
         await callback.answer("Нет доступа", show_alert=True)
         return
-    await callback.answer()
-
-
-@router.callback_query(F.data == "admin:menu")
-async def cb_admin_menu(callback: CallbackQuery, user: User | None, state: FSMContext) -> None:
-    if user is None or not user.is_admin:
-        await callback.answer("Нет доступа", show_alert=True)
-        return
-    await _clear_state_preserve_role(state)
-    await _set_current_role(state, "admin")
-    can_switch = bool(user.is_admin and user.teacher_id)
-    await callback.message.edit_text(
-        _admin_menu_text(), reply_markup=kb_admin_menu(can_switch_role=can_switch),
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data == "teacher:menu")
-async def cb_teacher_menu(callback: CallbackQuery, user: User | None, state: FSMContext) -> None:
-    if user is None or not user.teacher_id:
-        await callback.answer("Нет доступа", show_alert=True)
-        return
-    await _clear_state_preserve_role(state)
-    await _set_current_role(state, "teacher")
-    can_switch = bool(user.is_admin and user.teacher_id)
-    await callback.message.edit_text(
-        "Меню педагога:", reply_markup=kb_teacher_menu(can_switch_role=can_switch, teacher_id=user.teacher_id),
-    )
     await callback.answer()
 
 

@@ -13,8 +13,15 @@ import hashlib
 import hmac
 from typing import Optional
 
+from config.settings import settings
+
 _PREFIX = "g"
 _TOKEN_LEN = 6  # hex-символов; защита «от посторонних», не криптография
+
+
+def link_secret() -> str:
+    """Секрет подписи ссылок: GROUP_LINK_SECRET, иначе токен бота."""
+    return settings.group_link_secret or settings.bot_token
 
 
 def group_link_token(group_id: str, secret: str) -> str:

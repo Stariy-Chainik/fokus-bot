@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.exceptions import TelegramAPIError
 
+from bot.utils.text import normalize_query
 from bot.models import User
 from bot.repositories import (
     StudentRepository, GroupRepository, BranchRepository, TeacherGroupRepository,
@@ -20,7 +21,7 @@ from bot.handlers.access import TeacherUser
 from bot.services.membership import is_subscription, leave_group, leave_options
 from bot.utils.dates import current_period
 from bot.services.rosters import group_members
-from ._base import router, _owns_group, _normalize, _render_t_group_card
+from ._base import router, _owns_group, _render_t_group_card
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ async def msg_t_grp_add_search(
         return
     await state.update_data(query=query)
 
-    q_norm = _normalize(query)
+    q_norm = normalize_query(query)
     all_students = await student_repo.get_all()
     found = sorted(
         [s for s in all_students if q_norm in s.name.lower()],

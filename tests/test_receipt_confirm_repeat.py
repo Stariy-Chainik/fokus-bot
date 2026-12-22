@@ -2,7 +2,7 @@
 (случай Манохиной 01.10.2026: счёт закрыт педагогом, а две копии кнопки в чате админа остались)."""
 import asyncio
 
-from bot.handlers.client.my_bills.payment import cb_receipt_confirm
+from bot.handlers.client.my_bills.confirm import cb_receipt_confirm
 from tests.fakes import FakeCallbackQuery
 from tests.test_admin_api import ADMIN_TG, YM, make_api
 

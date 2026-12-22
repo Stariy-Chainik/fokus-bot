@@ -1,7 +1,8 @@
 from __future__ import annotations
 import calendar
-from datetime import date
+from datetime import date, timedelta
 
+from bot.utils.dates import shift_month
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 
@@ -10,18 +11,6 @@ _MONTHS_RU = [
     "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
 ]
 _WEEKDAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
-
-
-def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
-    m = month + delta
-    y = year
-    while m < 1:
-        m += 12
-        y -= 1
-    while m > 12:
-        m -= 12
-        y += 1
-    return y, m
 
 
 def kb_calendar(
@@ -39,8 +28,8 @@ def kb_calendar(
     """
     rows: list[list[InlineKeyboardButton]] = []
 
-    prev_y, prev_m = _shift_month(year, month, -1)
-    next_y, next_m = _shift_month(year, month, +1)
+    prev_y, prev_m = shift_month(year, month, -1)
+    next_y, next_m = shift_month(year, month, +1)
     header = f"{_MONTHS_RU[month - 1]} {year}"
     rows.append([
         InlineKeyboardButton(text="‹", callback_data=f"{prefix}_nav:{prev_y}-{prev_m:02d}"),
@@ -68,3 +57,23 @@ def kb_calendar(
 
     rows.append([InlineKeyboardButton(text="« Отмена", callback_data=cancel_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_lesson_date() -> InlineKeyboardMarkup:
+    """Первый шаг записи занятия: сегодня / вчера / другая дата."""
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=f"Сегодня ({today.strftime('%d.%m')})",
+                callback_data=f"lesson_date:{today.isoformat()}",
+            ),
+            InlineKeyboardButton(
+                text=f"Вчера ({yesterday.strftime('%d.%m')})",
+                callback_data=f"lesson_date:{yesterday.isoformat()}",
+            ),
+        ],
+        [InlineKeyboardButton(text="📅 Другая дата", callback_data="lesson_date:manual")],
+        [InlineKeyboardButton(text="« Отмена", callback_data="teacher:cancel_lesson")],
+    ])

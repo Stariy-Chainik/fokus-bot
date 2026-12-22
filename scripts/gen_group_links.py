@@ -21,6 +21,7 @@ load_dotenv()
 from aiogram import Bot  # noqa: E402
 
 from config.settings import settings  # noqa: E402
+from bot.utils.group_links import link_secret
 from bot.repositories.sheets_client import SheetsClient  # noqa: E402
 from bot.repositories.group_repo import GroupRepository  # noqa: E402
 from bot.repositories.branch_repo import BranchRepository  # noqa: E402
@@ -50,7 +51,7 @@ async def main() -> None:
     for sg in await sg_repo.get_all():
         counts[sg.group_id] = counts.get(sg.group_id, 0) + 1
 
-    secret = settings.group_link_secret or settings.bot_token
+    secret = link_secret()
     print(f"Бот: @{me.username}\n")
     print(f"{'Группа':40} {'Филиал':18} {'Учеников':>8}  Ссылка")
     for g in sorted(groups, key=lambda g: (branches.get(g.branch_id, ""), g.name)):

@@ -25,10 +25,6 @@ async def _owns_group(teacher_id: str, group_id: str, tg_repo: TeacherGroupRepos
     return group_id in gids
 
 
-def _normalize(q: str) -> str:
-    return " ".join((q or "").strip().split()).lower()
-
-
 def _kb_t_group_card(group, students: list) -> InlineKeyboardMarkup:
     group_id = group.group_id
     rows = [

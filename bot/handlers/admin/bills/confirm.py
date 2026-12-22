@@ -16,7 +16,7 @@ from bot.keyboards.admin import kb_back, kb_confirm
 from bot.utils.dates import display_period, format_date_short_with_wd
 from bot.handlers.filters import AdminOnly
 from bot.services.payment_methods import ADMIN_MANUAL
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
 
 from bot.utils.callbacks import (
     DoConfirmPaymentCb,

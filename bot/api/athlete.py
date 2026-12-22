@@ -22,7 +22,7 @@ from aiohttp import web
 
 from aiogram.exceptions import TelegramAPIError
 
-from bot.api.admin import auth_max_id, auth_tg_id, max_user_name
+from bot.api.common import auth_max_id, auth_tg_id, dp_get as _dp_get, json_response as _json, max_user_name, student_competitions
 from bot.api.homework import homework_title, short
 from bot.services.homework_video import bot_username
 from bot.services.parent_notifier import resolve_notifier
@@ -38,15 +38,6 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "/api/athlete"
 MAX_MINUTES = 600
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _dp_get(dp, key: str):
-    data = getattr(dp, "workflow_data", dp)
-    return data.get(key) if hasattr(data, "get") else None
 
 
 JOIN_MIN_QUERY = 3            # список учеников — только по фамилии от 3 букв: целиком постороннему не отдаём
@@ -154,16 +145,8 @@ def register_athlete_api(app: web.Application, dp, bot=None) -> None:
             "openTasks": await _open_tasks(student),
             "dance": dance,                           # класс и разряд бальника — цель спортсмена (08.11.2026)
             "birth": birthdays.view(student, dance["ballroom"]),   # возраст и возрастная группа
-            "competitions": await _competitions(student.student_id),   # результаты турниров ФТСАРР (10.11.2026)
+            "competitions": await student_competitions(dp, student.student_id),   # результаты турниров ФТСАРР (10.11.2026)
         })
-
-    async def _competitions(student_id: str, limit: int = 10) -> list[dict]:
-        from bot.services import competition_results
-        repo = _dp_get(dp, "competition_result_repo")
-        if repo is None:
-            return []
-        names = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
-        return competition_results.view(await repo.get_for_student(student_id), names)[:limit]
 
     async def _dance(student) -> dict:
         groups = {g.group_id: g for g in await dp["group_repo"].get_all(include_archived=True)}

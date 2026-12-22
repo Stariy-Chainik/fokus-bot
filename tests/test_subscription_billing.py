@@ -407,7 +407,7 @@ def test_subscription_revenue_breakdown_by_group():
 # ── Правило 2026-09-08: каникулы платные, кроме июля/августа ─────────────────
 
 def test_billable_months_rule():
-    from bot.services.payment_service import subscription_billable_months
+    from bot.services.payment_collection import subscription_billable_months
     # группа начала в мае; занятия в мае, июне, сентябре
     months = subscription_billable_months({"2026-05", "2026-06", "2026-09"}, until="2026-11")
     assert months == {"2026-05", "2026-06", "2026-09", "2026-10", "2026-11"}

@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
-from bot.handlers.client.my_bills.payment import on_unbound_receipt
+from bot.handlers.client.my_bills.receipts import on_unbound_receipt
 from tests.fakes import FakeBot, FakeState
 from tests.test_admin_api import PARENT_TG, YM, make_api
 from tests.test_admin_inbox_api import PendingRepoFake

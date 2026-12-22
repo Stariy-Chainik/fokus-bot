@@ -12,7 +12,7 @@ from bot.repositories import LessonRepository, TeacherRepository, TeacherGroupRe
 from bot.keyboards.admin import kb_teacher_list, kb_back
 from bot.keyboards.teacher import kb_lesson_list
 from bot.keyboards.calendar import kb_calendar
-from bot.utils.dates import format_date_display, period_label as _month_label
+from bot.utils.dates import format_date_display, period_label as _month_label, shift_month
 from bot.utils.constants import PAGE_SIZE
 from bot.handlers.filters import AdminOnly
 
@@ -33,11 +33,6 @@ logger = logging.getLogger(__name__)
 router = Router(name="admin_edit_lesson")
 
 
-
-
-def _shift_month(y: int, m: int, delta: int) -> tuple[int, int]:
-    idx = y * 12 + (m - 1) + delta
-    return idx // 12, idx % 12 + 1
 
 
 def _date_filter_kb(teacher_id: str, back_cb: str = "admin:edit_lesson") -> InlineKeyboardMarkup:
@@ -64,7 +59,7 @@ def _date_filter_kb(teacher_id: str, back_cb: str = "admin:edit_lesson") -> Inli
 def _month_picker_kb(teacher_id: str) -> InlineKeyboardMarkup:
     today = date.today()
     cur_y, cur_m = today.year, today.month
-    prev_y, prev_m = _shift_month(cur_y, cur_m, -1)
+    prev_y, prev_m = shift_month(cur_y, cur_m, -1)
     cur_ym = f"{cur_y:04d}-{cur_m:02d}"
     prev_ym = f"{prev_y:04d}-{prev_m:02d}"
     return InlineKeyboardMarkup(inline_keyboard=[

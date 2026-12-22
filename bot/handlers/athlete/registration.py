@@ -15,6 +15,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from config.settings import settings
 from typing import cast
 
+from bot.utils.group_links import link_secret
 from bot.models import User
 from bot.repositories import StudentRepository, UserRepository
 from bot.services import DiaryService
@@ -34,10 +35,6 @@ _kb_cancel = InlineKeyboardMarkup(inline_keyboard=[
 ])
 
 
-def _link_secret() -> str:
-    return settings.group_link_secret or settings.bot_token
-
-
 # ─── Персональная ссылка: t.me/<bot>?start=a_<student_id>_<token> ───────────
 
 @router.message(CommandStart(deep_link=True, magic=F.args.startswith("a_")))
@@ -45,7 +42,7 @@ async def cmd_start_athlete_link(
     message: Message, command: CommandObject, state: FSMContext,
     student_repo: StudentRepository,
 ) -> None:
-    student_id = parse_athlete_payload(command.args or "", _link_secret())
+    student_id = parse_athlete_payload(command.args or "", link_secret())
     student = await student_repo.get_by_id(student_id) if student_id else None
     if student is None:
         await message.answer("Ссылка недействительна или устарела. Попросите у педагога новую.")
@@ -78,7 +75,7 @@ async def cb_athlete_link(
         await callback.answer("Ученик не найден", show_alert=True)
         return
     me = await callback.bot.me()
-    link = f"https://t.me/{me.username}?start={build_athlete_payload(student_id, _link_secret())}"
+    link = f"https://t.me/{me.username}?start={build_athlete_payload(student_id, link_secret())}"
     status = (f"Кабинет уже привязан (<code>{student.athlete_tg_id}</code>)." if student.athlete_tg_id
               else "Кабинет ещё не привязан.")
     await callback.message.answer(

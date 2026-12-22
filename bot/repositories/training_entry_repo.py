@@ -12,17 +12,11 @@ from bot.models.entities import TrainingEntry
 from bot.utils.ids import generate_training_entry_id
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
 
 _SEP = "|"
-
-
-def _int(value) -> int:
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return 0
 
 
 def _split(value) -> list[str]:
@@ -30,12 +24,12 @@ def _split(value) -> list[str]:
 
 
 def _row_to_entry(row: dict) -> TrainingEntry:
-    grade = _int(row.get("grade"))
+    grade = cell_int(row.get("grade"))
     return TrainingEntry(
         entry_id=str(row.get("entry_id") or ""),
         student_id=str(row.get("student_id") or ""),
         date=str(row.get("date") or "")[:10],
-        minutes=_int(row.get("minutes")),
+        minutes=cell_int(row.get("minutes")),
         topics=_split(row.get("topics")),
         task_ids=_split(row.get("task_ids")),
         comment=str(row.get("comment") or ""),

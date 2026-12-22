@@ -14,6 +14,7 @@ import uuid
 from aiogram.types import BufferedInputFile
 from aiohttp import web
 
+from bot.api.common import dp_get as _dp_get, json_response as _json
 from bot.handlers.admin.bills.helpers import _send_bill_to_parents, _student_group_names
 from bot.models.enums import GroupBillingMode, PaymentStatus
 from bot.repositories.pending_action_repo import KIND_CASH, KIND_RECEIPT
@@ -24,7 +25,8 @@ from bot.services.new_child import (
 )
 from bot.services.parent_notifier import notify_payment_confirmed
 from bot.services.payment_methods import ADMIN_MANUAL, CASH, RECEIPT_BANK
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX, payment_lock
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_service import payment_lock
 from bot.services.pending_queue import rest_for_keys, settle_actions
 from bot.services.rosters import group_members
 from bot.utils.dates import current_period, last_periods, period_label, periods_since
@@ -36,15 +38,6 @@ logger = logging.getLogger(__name__)
 # Чеки переводов, прикреплённые педагогами: receiptId → (teacher_id, student_id, ts, file_id). В памяти:
 # чек нужен только на время отметки оплаты (6 часов), сам файл остаётся в Telegram у администраторов.
 _teacher_receipts: dict[str, tuple[str, str, float, str]] = {}
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _dp_get(dp, key: str):
-    data = getattr(dp, "workflow_data", dp)
-    return data.get(key) if hasattr(data, "get") else None
 
 
 @dataclass(frozen=True)

@@ -11,13 +11,14 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 import re
 from datetime import date, timedelta
 
 from aiohttp import web
 
+from bot.api.common import auth_tg_id, dp_get as _dp_get, json_response as _json, student_competitions
 from bot.utils.groups import lesson_group_title
-from bot.api.admin import auth_tg_id
 from bot.api.homework import homework_routes
 from bot.api.teacher_bills import _teacher_receipts, billing_routes
 from bot.api.teacher_diary import diary_routes
@@ -28,7 +29,7 @@ from bot.models import TeacherPeriodSubmission
 from bot.models.enums import GroupBillingMode, LessonType
 from bot.services import LessonService
 from bot.services.billing_service import build_billing_rows, individual_payer, is_individual_charge, rows_for_payers
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
 from bot.services import hall_rent, schedule_pilot
 from bot.services.profit_service import lesson_rent
 from bot.services.rosters import group_members
@@ -49,16 +50,6 @@ logger = logging.getLogger(__name__)
 PREFIX = "/api/teacher"
 _submitting = InProgressGuard()
 _SCHEDULE_DRAFT_ID = re.compile(r"(?:[0-9]{1,10}|-[0-9]{1,11})")
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _dp_get(dp, key: str):
-    """Необязательная зависимость (дневник, notifier): в тестах их может не быть."""
-    data = getattr(dp, "workflow_data", dp)
-    return data.get(key) if hasattr(data, "get") else None
 
 
 def is_direct(ls, teacher) -> bool:
@@ -159,15 +150,6 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
         if user.is_admin:
             return await student_repo.get_all()
         return await visibility.students_for_teacher(teacher.teacher_id)
-
-    async def _competitions(student_id: str, limit: int = 10) -> list[dict]:
-        """Результаты турниров ФТСАРР ученика — свежие первыми (лист competition_results)."""
-        from bot.services import competition_results
-        repo = _dp_get(dp, "competition_result_repo")
-        if repo is None:
-            return []
-        names = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
-        return competition_results.view(await repo.get_for_student(student_id), names)[:limit]
 
     async def _rent(teacher, period: str, lessons: list | None = None) -> dict | None:
         """Аренда зала за месяц у педагога с прямой оплатой; у остальных None."""
@@ -619,7 +601,7 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
         ("POST", "/schedule-drafts/{mid}/attendance", schedule_attendance),
         ("GET", "/lessons", lessons), ("GET", "/lessons/{lid}", lesson), ("DELETE", "/lessons/{lid}", lesson_delete),
         ("GET", "/record/options", record_options_view), ("POST", "/record", record_create_view),
-        *student_routes(dp, _own_group_ids, _group_names, _competitions, _lesson_brief, bill_ctx, bot),
+        *student_routes(dp, _own_group_ids, _group_names, partial(student_competitions, dp), _lesson_brief, bill_ctx, bot),
         ("GET", "/stats", stats), ("GET", "/submit", submit_preview), ("POST", "/submit", submit),
         *diary_routes(diary_service, notifier, bot),
         *bill_routes,

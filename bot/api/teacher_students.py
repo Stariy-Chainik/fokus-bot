@@ -11,12 +11,14 @@ from typing import Any, Callable
 
 from aiohttp import web
 
+from bot.utils.text import norm_name
+from bot.api.common import json_response as _json
 from bot.models.enums import GroupBillingMode
 from bot.services import activity, birthdays, dance_rank
 from bot.services.kindergarten import clean_value, is_kindergarten_group, kindergarten_group_names
 from bot.services.membership import leave_group, leave_options
 from bot.services.new_child import same_person
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
 from bot.services.rosters import group_members
 from bot.services.student_archive import archive_preview, archive_student
 from bot.services.subscription_frequency import frequency_info, set_frequency
@@ -27,14 +29,6 @@ from bot.utils.notify import notify
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _norm_name(name: str) -> str:
-    return " ".join(name.lower().replace("ё", "е").split())
 
 
 def student_routes(
@@ -102,7 +96,7 @@ def student_routes(
 
     async def students_search(request: web.Request, user, teacher) -> web.Response:
         """Поиск по базе для «Добавить ученика»: имя и группы — чтобы педагог не завёл вторую карточку."""
-        q = _norm_name(request.query.get("q") or "")
+        q = norm_name(request.query.get("q") or "")
         if len(q) < 3:
             return _json({"students": []})
         names = await group_names()
@@ -111,7 +105,7 @@ def student_routes(
             if not m.left_period:
                 groups_of.setdefault(m.student_id, []).append(names.get(m.group_id, m.group_id))
         found = [{"id": s.student_id, "name": s.name, "groups": groups_of.get(s.student_id, [])}
-                 for s in await student_repo.get_all() if q in _norm_name(s.name)]
+                 for s in await student_repo.get_all() if q in norm_name(s.name)]
         found.sort(key=lambda x: x["name"])
         return _json({"students": found[:10]})
 
@@ -177,7 +171,7 @@ def student_routes(
         if name == s.name:
             return _json({"ok": True, "name": name, "unchanged": True})
         same = [x for x in await student_repo.get_all()
-                if x.student_id != sid and _norm_name(x.name) == _norm_name(name)]
+                if x.student_id != sid and norm_name(x.name) == norm_name(name)]
         if same and not bool((body or {}).get("force")):
             return _json({"error": "duplicate", "message": "Ученик с таким именем уже есть в базе",
                           "students": [{"id": x.student_id, "name": x.name} for x in same]}, status=409)

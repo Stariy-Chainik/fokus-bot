@@ -12,7 +12,7 @@ from bot.handlers.access import (  # noqa: F401 — реэкспорт для п
 )
 from bot.models import User
 from bot.repositories import TeacherPeriodSubmissionRepository
-from bot.utils.dates import period_label as _month_label  # noqa: F401 — реэкспорт для под-модулей пакета
+from bot.utils.dates import period_label as _month_label, shift_month  # noqa: F401 — реэкспорт для под-модулей пакета
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -25,11 +25,6 @@ def _can_view_lesson(user: User | None, lesson) -> bool:
     if user.is_admin:
         return True
     return user.teacher_id is not None and lesson.teacher_id == user.teacher_id
-
-
-def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
-    index = year * 12 + (month - 1) + delta
-    return index // 12, index % 12 + 1
 
 
 def _date_filter_kb() -> InlineKeyboardMarkup:
@@ -55,7 +50,7 @@ def _date_filter_kb() -> InlineKeyboardMarkup:
 def _month_picker_kb() -> InlineKeyboardMarkup:
     today = date.today()
     current_year, current_month = today.year, today.month
-    previous_year, previous_month = _shift_month(current_year, current_month, -1)
+    previous_year, previous_month = shift_month(current_year, current_month, -1)
     current_period = f"{current_year:04d}-{current_month:02d}"
     previous_period = f"{previous_year:04d}-{previous_month:02d}"
     return InlineKeyboardMarkup(inline_keyboard=[

@@ -7,6 +7,8 @@ from maxapi import F
 from maxapi.types import BotStarted, MessageCreated, MessageCallback, CommandStart
 
 from config.settings import settings
+from bot.utils.group_links import link_secret
+from bot.utils.text import surname_matches
 from bot.screens import cb
 from bot.screens.types import maxapp
 from bot.screens.adapters import to_aiogram_markup
@@ -23,10 +25,6 @@ from bot.services.new_child import find_candidates, normalize_name, request_new_
 from bot.services.parent_linking import WAIT_TEXT, needs_approval, request_approval
 
 logger = logging.getLogger(__name__)
-
-
-def _surname_matches(student_name: str, query: str) -> bool:
-    return student_name.lower().startswith(query.lower())
 
 
 def _match_rows(matches: list, cb_prefix: str, retry_cb: str) -> list:
@@ -76,7 +74,7 @@ async def _entry(bot, uid: int, payload: str, context, student_repo, student_gro
     await context.clear()
     if await _athlete_entry(bot, uid, payload, student_repo) and payload == ATHLETE_PAYLOAD:
         return
-    secret = settings.group_link_secret or settings.bot_token
+    secret = link_secret()
     group_id = parse_start_payload(payload, secret) if payload else None
     if group_id:
         screen = await _group_screen(group_id, student_repo, student_group_repo, group_repo, branch_repo)
@@ -262,7 +260,7 @@ async def on_text_no_state(event: MessageCreated, max_uid, student_repo):
     if len(text) < 2:
         await event.message.answer("Введите фамилию ученика (минимум 2 символа):")
         return
-    matches = [s for s in await student_repo.get_all() if _surname_matches(s.name, text)]
+    matches = [s for s in await student_repo.get_all() if surname_matches(s.name, text)]
     if not matches:
         await event.message.answer(f"Ученик с фамилией <b>{escape(text)}</b> не найден.\n\nПопробуйте ещё раз:")
         return
@@ -316,7 +314,7 @@ async def on_add_child_text(event: MessageCreated, max_uid, student_repo):
     if len(text) < 2:
         await event.message.answer("Введите фамилию ученика (минимум 2 символа):")
         return
-    matches = [s for s in await student_repo.get_all() if _surname_matches(s.name, text)]
+    matches = [s for s in await student_repo.get_all() if surname_matches(s.name, text)]
     if not matches:
         await event.message.answer(f"Ученик с фамилией <b>{escape(text)}</b> не найден.\n\nПопробуйте ещё раз:")
         return

@@ -24,7 +24,7 @@ from datetime import date
 
 from bot.services import activity
 from bot.services.parent_unlink import drop_client_addr
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
 from bot.utils.dates import current_period
 
 logger = logging.getLogger(__name__)

@@ -14,19 +14,13 @@ import gspread
 
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
 
 HEADER = ["feedback_id", "ts", "student_id", "parent_addr", "parent_name", "kind", "text", "status",
           "reply", "replied_at", "replied_by"]
 STATUS_NEW, STATUS_ANSWERED = "new", "answered"
-
-
-def _int(v) -> int:
-    try:
-        return int(float(str(v).strip()))
-    except (ValueError, TypeError):
-        return 0
 
 
 @dataclass(frozen=True)
@@ -54,7 +48,7 @@ def _row(r: dict) -> ParentFeedback:
         student_id=str(r.get("student_id") or ""), parent_addr=str(r.get("parent_addr") or ""),
         parent_name=str(r.get("parent_name") or ""), kind=str(r.get("kind") or ""), text=str(r.get("text") or ""),
         status=str(r.get("status") or STATUS_NEW), reply=str(r.get("reply") or ""),
-        replied_at=str(r.get("replied_at") or ""), replied_by=_int(r.get("replied_by")),
+        replied_at=str(r.get("replied_at") or ""), replied_by=cell_int(r.get("replied_by")),
     )
 
 

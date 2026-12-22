@@ -15,6 +15,7 @@ import mimetypes
 
 from aiohttp import web
 
+from bot.api.common import json_response as _json
 from bot.repositories.pending_action_repo import (
     DONE, KIND_CASH, KIND_CHILD, KIND_RECEIPT, OPEN, REJECTED,
 )
@@ -35,10 +36,6 @@ KIND_LABEL = {
     KIND_NEWCHILD: "Ребёнка нет в группе — завести",
     KIND_UNLINK: "Родитель просит отвязать другого родителя",
 }
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
 
 
 def register_inbox_routes(app: web.Application, dp, admin_only, prefix: str, bot=None, scope=None) -> None:

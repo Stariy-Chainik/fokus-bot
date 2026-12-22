@@ -7,10 +7,9 @@
 """
 from __future__ import annotations
 import logging
-from datetime import date, timedelta
 
 from aiogram import Router
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup
 
 from typing import cast
 
@@ -55,25 +54,6 @@ async def _all_students_in_group(
 ):
     """Все ученики группы (без фильтра по педагогу) — для отметки присутствующих."""
     return await group_members(student_repo, student_group_repo, group_id)
-
-
-def _date_picker_kb() -> InlineKeyboardMarkup:
-    today = date.today()
-    yesterday = today - timedelta(days=1)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(
-                text=f"Сегодня ({today.strftime('%d.%m')})",
-                callback_data=f"lesson_date:{today.isoformat()}",
-            ),
-            InlineKeyboardButton(
-                text=f"Вчера ({yesterday.strftime('%d.%m')})",
-                callback_data=f"lesson_date:{yesterday.isoformat()}",
-            ),
-        ],
-        [InlineKeyboardButton(text="📅 Другая дата", callback_data="lesson_date:manual")],
-        [InlineKeyboardButton(text="« Отмена", callback_data="teacher:cancel_lesson")],
-    ])
 
 
 def _header(data: dict) -> str:

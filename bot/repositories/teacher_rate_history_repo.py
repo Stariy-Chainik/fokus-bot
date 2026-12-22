@@ -3,15 +3,9 @@ import logging
 
 from bot.services.rate_history import RateRow
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
-
-
-def _int(value) -> int:
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return 0
 
 
 class TeacherRateHistoryRepository(BaseRepository):
@@ -26,8 +20,8 @@ class TeacherRateHistoryRepository(BaseRepository):
                 continue
             rows.append(RateRow(
                 teacher_id=tid, until_period=until,
-                rate_group=_int(r.get("rate_group")),
-                rate_for_teacher=_int(r.get("rate_for_teacher")),
-                rate_for_student=_int(r.get("rate_for_student")),
+                rate_group=cell_int(r.get("rate_group")),
+                rate_for_teacher=cell_int(r.get("rate_for_teacher")),
+                rate_for_student=cell_int(r.get("rate_for_student")),
             ))
         return rows

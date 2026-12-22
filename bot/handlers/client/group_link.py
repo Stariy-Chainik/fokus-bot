@@ -25,7 +25,7 @@ from aiogram.types import (
 )
 from aiogram.exceptions import TelegramAPIError
 
-from config.settings import settings
+from bot.utils.group_links import link_secret
 from bot.models import User
 from bot.repositories import (
     StudentRepository, StudentGroupRepository, GroupRepository,
@@ -44,10 +44,6 @@ router = Router(name="client_group_link")
 
 _SKIP_TEXT = "Пропустить"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-
-def _link_secret() -> str:
-    return settings.group_link_secret or settings.bot_token
 
 
 def _normalize_phone(phone: str) -> str:
@@ -109,7 +105,7 @@ async def cmd_start_group_link(
     group_repo: GroupRepository,
     branch_repo: BranchRepository,
 ) -> None:
-    group_id = parse_start_payload(command.args or "", _link_secret())
+    group_id = parse_start_payload(command.args or "", link_secret())
     if group_id is None:
         logger.info("Невалидный start-payload %r от tg_id=%s", command.args, message.from_user.id)
         await message.answer(

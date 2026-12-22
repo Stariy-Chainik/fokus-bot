@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 
+from bot.utils.group_links import link_secret
 from bot.utils.group_links import build_start_payload
 from config.settings import settings
 
@@ -55,7 +56,7 @@ def invite_text(group_name: str, tg: str, mx: str) -> tuple[str, str]:
 
 
 async def group_invite(group_id: str, group_name: str, bot) -> dict:
-    payload = build_start_payload(group_id, settings.group_link_secret or settings.bot_token)
+    payload = build_start_payload(group_id, link_secret())
     tg_user, max_user = await tg_username(bot), max_username()
     tg = f"https://t.me/{tg_user}?start={payload}" if tg_user else ""
     mx = f"https://max.ru/{max_user}?start={payload}" if max_user else ""

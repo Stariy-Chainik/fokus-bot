@@ -2,7 +2,8 @@
 import asyncio
 
 from bot.models.enums import PaymentStatus
-from bot.services.payment_service import PaymentService, period_collection
+from bot.services.payment_collection import period_collection
+from bot.services.payment_service import PaymentService
 from bot.utils.dates import current_period, next_period
 from tests.fakes import StudentGroupRepoFake
 from tests.test_debt_map import _FakeLessonRepo, _FakePaymentRepo, _FakeTeacherRepo, _lesson, _payment, _teacher

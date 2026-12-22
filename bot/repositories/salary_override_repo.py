@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +20,6 @@ class SalaryDayOverride:
     created_by: int
 
 
-def _int(v) -> int:
-    try:
-        return int(float(str(v).strip()))
-    except (ValueError, TypeError):
-        return 0
-
-
 class SalaryOverrideRepository(BaseRepository):
     """Лист salary_day_overrides: нестандартные дни (минуты смены за дату)."""
 
@@ -33,9 +27,9 @@ class SalaryOverrideRepository(BaseRepository):
         return [
             SalaryDayOverride(
                 override_id=str(r.get("override_id") or ""), teacher_id=str(r.get("teacher_id") or ""),
-                date=str(r.get("date") or ""), minutes=_int(r.get("minutes")),
+                date=str(r.get("date") or ""), minutes=cell_int(r.get("minutes")),
                 comment=str(r.get("comment") or ""), created_at=str(r.get("created_at") or ""),
-                created_by=_int(r.get("created_by")),
+                created_by=cell_int(r.get("created_by")),
             )
             for r in await self._all_records() if r.get("override_id")
         ]

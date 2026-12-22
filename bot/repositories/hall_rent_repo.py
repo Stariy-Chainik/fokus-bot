@@ -13,6 +13,7 @@ import gspread
 
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
 
@@ -30,18 +31,11 @@ class HallRentPayment:
     comment: str = ""
 
 
-def _int(v) -> int:
-    try:
-        return int(float(str(v).strip()))
-    except (ValueError, TypeError):
-        return 0
-
-
 def _row(r: dict) -> HallRentPayment:
     return HallRentPayment(
         rent_id=str(r.get("rent_id") or ""), teacher_id=str(r.get("teacher_id") or ""),
-        period_month=str(r.get("period_month") or ""), amount=_int(r.get("amount")),
-        paid_at=str(r.get("paid_at") or ""), paid_by=_int(r.get("paid_by")), comment=str(r.get("comment") or ""),
+        period_month=str(r.get("period_month") or ""), amount=cell_int(r.get("amount")),
+        paid_at=str(r.get("paid_at") or ""), paid_by=cell_int(r.get("paid_by")), comment=str(r.get("comment") or ""),
     )
 
 

@@ -374,7 +374,7 @@ def test_telegram_advance_button_credits_and_records_payout(api):
     """Кнопка `padv:` в сообщении «Наличные у педагога»: сумма больше остатка — сначала выбор, повтор не зачтёт дважды."""
     from types import SimpleNamespace
 
-    from bot.handlers.client.my_bills import payment as pay_mod
+    from bot.handlers.client.my_bills import confirm as pay_mod
     from bot.services.payment_events import held_rows
     from tests.fakes import FakeCallbackQuery, FakeMessage
     app, dp = api

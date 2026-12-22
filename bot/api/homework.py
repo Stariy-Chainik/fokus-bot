@@ -18,6 +18,7 @@ from html import escape
 
 from aiohttp import web
 
+from bot.api.common import json_response as _json
 from bot.services.rosters import group_members
 from bot.utils.dates import format_date_display
 from config.settings import settings
@@ -27,10 +28,6 @@ logger = logging.getLogger(__name__)
 EXERCISE_MAX = 300
 _background: set = set()          # ссылки на фоновые рассылки — иначе задачу может собрать GC
 _create_lock = asyncio.Lock()     # выдача группе: два одинаковых запроса подряд — второй видит первую выдачу
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
 
 
 def _minutes(m: int) -> str:

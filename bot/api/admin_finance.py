@@ -9,13 +9,14 @@ from datetime import date
 
 from aiohttp import web
 
+from bot.api.common import dp_get as _dp_get, json_response as _json
 from bot.utils.groups import lesson_group_title
 from bot.models.enums import LessonType, PaymentStatus
 from bot.services import hall_rent
 from bot.services.bonuses import grant_bonus, revoke_bonus
 from bot.services.payouts import BonusPayoutError, cancel_payout
 from bot.services.payment_ledger import StudentMonthLessons
-from bot.services.payment_service import build_debtor_rows, period_collection, teacher_collection
+from bot.services.payment_collection import build_debtor_rows, period_collection, teacher_collection
 from bot.services.pending_queue import awaiting_periods
 from bot.services.profit_service import calculate_profit_lesson
 from bot.services.salary_summary import summarize, summary_dicts
@@ -26,15 +27,6 @@ from config.settings import settings
 
 logger = logging.getLogger(__name__)
 _reminding = InProgressGuard()
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _dp_get(dp, key: str):
-    data = getattr(dp, "workflow_data", dp)
-    return data.get(key) if hasattr(data, "get") else None
 
 
 def _profit_rows(summary) -> list[dict]:

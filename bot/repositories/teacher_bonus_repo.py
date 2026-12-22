@@ -13,6 +13,7 @@ import gspread
 
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
 
@@ -31,19 +32,12 @@ class TeacherBonus:
     payout_id: str = ""  # строка teacher_payouts, которой премия выплачена
 
 
-def _int(v) -> int:
-    try:
-        return int(float(str(v).strip()))
-    except (ValueError, TypeError):
-        return 0
-
-
 def _row(r: dict) -> TeacherBonus:
     return TeacherBonus(
         bonus_id=str(r.get("bonus_id") or ""), teacher_id=str(r.get("teacher_id") or ""),
-        period_month=str(r.get("period_month") or ""), amount=_int(r.get("amount")),
+        period_month=str(r.get("period_month") or ""), amount=cell_int(r.get("amount")),
         comment=str(r.get("comment") or ""), created_at=str(r.get("created_at") or ""),
-        created_by=_int(r.get("created_by")), payout_id=str(r.get("payout_id") or ""),
+        created_by=cell_int(r.get("created_by")), payout_id=str(r.get("payout_id") or ""),
     )
 
 

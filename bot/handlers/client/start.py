@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.exceptions import TelegramAPIError
 
+from bot.utils.text import surname_matches
 from bot.models import User
 from bot.repositories import StudentRepository, UserRepository
 from bot.keyboards.client import kb_client_menu, kb_admin_approve_child
@@ -17,10 +18,6 @@ from bot.services.parent_notifier import tg_addr
 
 logger = logging.getLogger(__name__)
 router = Router(name="client_start")
-
-
-def _surname_matches(student_name: str, query: str) -> bool:
-    return student_name.lower().startswith(query.lower())
 
 
 def _student_buttons(matches: list, cb_prefix: str) -> InlineKeyboardMarkup:
@@ -55,7 +52,7 @@ async def handle_surname_input(
         await message.answer("Введите фамилию ученика (минимум 2 символа):")
         return
 
-    matches = [s for s in await student_repo.get_all() if _surname_matches(s.name, query)]
+    matches = [s for s in await student_repo.get_all() if surname_matches(s.name, query)]
     if not matches:
         await message.answer(f"Ученик с фамилией <b>{query}</b> не найден.\n\nПопробуйте ещё раз:")
         return
@@ -143,7 +140,7 @@ async def handle_add_child_surname(
         await message.answer("Введите фамилию ученика (минимум 2 символа):")
         return
 
-    matches = [s for s in await student_repo.get_all() if _surname_matches(s.name, query)]
+    matches = [s for s in await student_repo.get_all() if surname_matches(s.name, query)]
     if not matches:
         await message.answer(f"Ученик с фамилией <b>{query}</b> не найден.\n\nПопробуйте ещё раз:")
         return

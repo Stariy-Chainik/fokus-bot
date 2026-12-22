@@ -7,6 +7,7 @@ from datetime import date
 
 from aiohttp import web
 
+from bot.api.common import dp_get as _dp_get, json_response as _json
 from bot.api.record import RecordError, record_create, record_options
 from bot.api.schedule_record import draft_day
 from bot.models.enums import LessonType
@@ -21,17 +22,6 @@ from config.settings import settings
 
 logger = logging.getLogger(__name__)
 _SCHEDULE_DRAFT_ID = re.compile(r"-?\d{1,12}")
-
-
-def _dp_get(dp, key: str):
-    try:
-        return dp[key]
-    except KeyError:
-        return None
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
 
 
 def register_lesson_routes(app: web.Application, dp, guard, prefix: str) -> None:

@@ -11,15 +11,12 @@ from typing import Any
 
 from aiohttp import web
 
+from bot.api.common import json_response as _json
 from bot.services.diary_service import place_icon
 from bot.services.parent_notifier import notify_athlete
 from bot.utils.dates import current_period, format_date_display
 
 logger = logging.getLogger(__name__)
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
 
 
 def diary_routes(diary_service: Any, notifier: Any, bot: Any = None) -> list[tuple[str, str, Any]]:

@@ -12,6 +12,7 @@ from maxapi import F
 from maxapi.types import MessageCallback, MessageCreated, InputMediaBuffer
 
 from config.settings import settings
+from bot.services.parent_views import unpaid_bills_of_parent
 from bot.services.payment_watcher import start_payment_watch
 from bot.services import receipt_check
 from bot.services.parent_notifier import max_addr
@@ -500,15 +501,6 @@ async def on_receipt_message(event: MessageCreated, context, max_uid, student_re
 
 # ─── Чек без шага «Прикрепить чек» (MAX) ─────────────────────────────────────
 
-async def _unpaid_bills_of_parent(students: list, payment_service) -> list:
-    from bot.utils.dates import last_periods
-    out = []
-    for student in students:
-        for period in last_periods(2):
-            total, _ = await unpaid_for(student, period, payment_service)
-            if total > 0:
-                out.append((student, period, total))
-    return out
 
 
 async def _forward_unbound(event_bot, tg_bot, user_repo, payment_service, student, period_month, total,
@@ -545,7 +537,7 @@ async def on_unbound_receipt(event: MessageCreated, context, max_uid, student_re
     if not students:
         return
     kind, url, filename = att
-    bills = await _unpaid_bills_of_parent(students, payment_service)
+    bills = await unpaid_bills_of_parent(students, payment_service)
     if not bills:
         await send_screen(event.bot, max_uid,
                           "📎 Файл получил, но неоплаченных счетов сейчас нет. "

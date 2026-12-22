@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from bot.models.enums import GroupBillingMode
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
 from bot.utils.dates import current_period, prev_period
 
 NO_GROUP = "NOGROUP"      # ученик без групп: раздел вместо филиала

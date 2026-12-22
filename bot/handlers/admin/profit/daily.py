@@ -102,16 +102,6 @@ async def cb_profit_dday_nav(
 
 
 @router.callback_query(F.data.startswith("profit_dday_pick:"), AdminOnly())
-async def cb_profit_dday_pick(
-    callback: CallbackQuery,
-    user: User,
-    profit_service: ProfitService,
-) -> None:
-    date_string = callback.data.split(":", 1)[1]
-    await _show_day_profit(callback, date_string, profit_service)
-    await callback.answer()
-
-
 @router.callback_query(F.data.startswith("profit_day_show:"), AdminOnly())
 async def cb_profit_day_show(
     callback: CallbackQuery,

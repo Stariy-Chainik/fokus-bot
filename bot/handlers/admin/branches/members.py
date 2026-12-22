@@ -5,6 +5,7 @@ from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 
+from bot.utils.text import normalize_query
 from bot.models import User
 
 from bot.repositories import (
@@ -28,8 +29,6 @@ logger = logging.getLogger(__name__)
 
 # ─── Добавление ученика в группу (поиск или создание) ───────────────────────
 
-def _normalize(q: str) -> str:
-    return " ".join((q or "").strip().split()).lower()
 
 
 def _kb_group_add_results(
@@ -95,7 +94,7 @@ async def msg_group_add_search(
         return
     await state.update_data(query=query)
 
-    q_norm = _normalize(query)
+    q_norm = normalize_query(query)
     all_students = await student_repo.get_all()
     found = sorted(
         [s for s in all_students if q_norm in s.name.lower()],

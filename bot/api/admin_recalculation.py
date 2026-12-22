@@ -6,23 +6,18 @@ from datetime import date
 
 from aiohttp import web
 
+from bot.utils.text import norm_name
+from bot.api.common import json_response as _json
 from bot.models.enums import GroupBillingMode
 from bot.services import activity
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX, payment_lock
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_service import payment_lock
 from bot.services.subscription_recalculation import (
     LESSONS_PER_SUBSCRIPTION, Recalculation, RecalculationConflict, override_version, recalculated_amount,
 )
 from bot.utils import now_str
 from bot.utils.dates import period_label
 from bot.utils.format import format_money
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def _norm_name(name: str) -> str:
-    return " ".join(name.casefold().replace("ё", "е").split())
 
 
 def register_recalculation_routes(app: web.Application, dp, admin_only, prefix: str) -> None:
@@ -36,10 +31,10 @@ def register_recalculation_routes(app: web.Application, dp, admin_only, prefix: 
     async def search(request: web.Request, user) -> web.Response:
         if store is None:
             return _json({"error": "unavailable"}, status=503)
-        q = _norm_name(request.query.get("q") or "")
+        q = norm_name(request.query.get("q") or "")
         if not q:
             return _json({"students": []})
-        matches = [(_norm_name(s.name), s) for s in await student_repo.get_all(include_archived=True)]
+        matches = [(norm_name(s.name), s) for s in await student_repo.get_all(include_archived=True)]
         matches = [(name, s) for name, s in matches if q in name]
         matches.sort(key=lambda pair: (not pair[0].startswith(q), pair[1].is_archived, pair[0], pair[1].student_id))
         found = matches[:20]

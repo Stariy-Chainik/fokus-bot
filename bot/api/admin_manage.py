@@ -11,12 +11,14 @@ import logging
 
 from aiohttp import web
 
+from bot.api.common import billing_mode as _mode, json_response as _json
 from bot.models.enums import GroupBillingMode, PaymentStatus, StudentGroupTier
 from bot.services.group_invite import group_invite
 from bot.services.kindergarten import clean_value, is_kindergarten_group
 from bot.services import birthdays, dance_rank
 from bot.services.membership import leave_group
-from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX, payment_lock
+from bot.services.payment_collection import SUBSCRIPTION_KEY_PREFIX
+from bot.services.payment_service import payment_lock
 from bot.services.student_archive import archive_preview, archive_student, unarchive_student
 from bot.services.student_service import TierToggleError
 from bot.utils.dates import current_period
@@ -29,10 +31,6 @@ _TIER_ERRORS = {
     TierToggleError.NO_GROUPS: "no_groups",
     TierToggleError.NO_PER_VISIT_GROUP: "no_per_visit_group",
 }
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
 
 
 async def _body(request: web.Request) -> dict | None:
@@ -49,10 +47,6 @@ def _is_period(value) -> bool:
 
 def _amount(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-
-def _mode(group) -> str:
-    return getattr(group.billing_mode, "value", str(group.billing_mode))
 
 
 def _group_dto(g, students: int = 0, teachers: list[str] | None = None) -> dict:

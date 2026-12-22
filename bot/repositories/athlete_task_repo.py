@@ -15,15 +15,9 @@ from bot.models.entities import AthleteTask
 from bot.utils.ids import generate_homework_id, generate_task_id
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
-
-
-def _int(value) -> int:
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return 0
 
 
 def _row_to_task(row: dict) -> AthleteTask:
@@ -32,7 +26,7 @@ def _row_to_task(row: dict) -> AthleteTask:
         student_id=str(row.get("student_id") or ""),
         teacher_id=str(row.get("teacher_id") or ""),
         exercise=str(row.get("exercise") or ""),
-        minutes=_int(row.get("minutes")),
+        minutes=cell_int(row.get("minutes")),
         comment=str(row.get("comment") or ""),
         source=str(row.get("source") or "teacher"),
         created_at=str(row.get("created_at") or ""),
@@ -40,7 +34,7 @@ def _row_to_task(row: dict) -> AthleteTask:
         closed_at=str(row.get("closed_at") or ""),
         batch_id=str(row.get("batch_id") or ""),
         group_id=str(row.get("group_id") or ""),
-        grade=_int(row.get("grade")),
+        grade=cell_int(row.get("grade")),
         grade_comment=str(row.get("grade_comment") or ""),
         graded_at=str(row.get("graded_at") or ""),
         video_ids=str(row.get("video_file_ids") or ""),

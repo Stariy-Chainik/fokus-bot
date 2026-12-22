@@ -5,6 +5,7 @@ from bot.models import Client
 from bot.utils.ids import generate_client_id
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -14,22 +15,15 @@ _EMAIL_COL = 6
 _MAX_ID_COL = 7
 
 
-def _parse_tg_id(value) -> Optional[int]:
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return None
-
-
 def _row_to_client(row: dict) -> Client:
     return Client(
         client_id=str(row["client_id"]),
         name=str(row["name"]),
-        tg_id=_parse_tg_id(row.get("tg_id")),
+        tg_id=cell_int_or_none(row.get("tg_id")),
         created_at=str(row.get("created_at") or ""),
         phone=str(row["phone"]) if row.get("phone") else None,
         email=str(row["email"]).strip() if row.get("email") else None,
-        max_id=_parse_tg_id(row.get("max_id")),
+        max_id=cell_int_or_none(row.get("max_id")),
     )
 
 

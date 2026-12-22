@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardBut
 from bot.models import User
 from bot.repositories import StudentRepository
 from bot.services import PaymentService
-from bot.services.payment_service import DebtorRow, build_debtor_rows
+from bot.services.payment_collection import DebtorRow, build_debtor_rows
 from bot.services.parent_notifier import resolve_notifier
 from bot.services.pending_queue import awaiting_periods
 from bot.utils.dates import display_period

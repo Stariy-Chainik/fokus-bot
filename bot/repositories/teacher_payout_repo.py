@@ -5,15 +5,9 @@ from bot.models.entities import TeacherPayout
 from bot.utils.ids import generate_payout_id
 from bot.utils import now_str
 from .base import BaseRepository
+from .cells import cell_int
 
 logger = logging.getLogger(__name__)
-
-
-def _int(value) -> int:
-    try:
-        return int(float(str(value).strip()))
-    except (ValueError, TypeError):
-        return 0
 
 
 def _row_to_payout(row: dict) -> TeacherPayout:
@@ -21,9 +15,9 @@ def _row_to_payout(row: dict) -> TeacherPayout:
         payout_id=str(row.get("payout_id") or ""),
         teacher_id=str(row.get("teacher_id") or ""),
         period_month=str(row.get("period_month") or ""),
-        amount=_int(row.get("amount")),
+        amount=cell_int(row.get("amount")),
         paid_at=str(row.get("paid_at") or ""),
-        paid_by_tg_id=_int(row.get("paid_by_tg_id")),
+        paid_by_tg_id=cell_int(row.get("paid_by_tg_id")),
         comment=str(row.get("comment") or ""),
     )
 

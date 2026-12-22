@@ -1,11 +1,11 @@
 from __future__ import annotations
 import logging
-from datetime import date, timedelta
 
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import CallbackQuery
 
+from bot.keyboards.calendar import kb_lesson_date
 from bot.handlers.filters import AdminOnly
 from bot.models import User
 from bot.repositories import TeacherRepository
@@ -14,25 +14,6 @@ from bot.states import RecordLessonStates
 
 logger = logging.getLogger(__name__)
 router = Router(name="admin_record_lesson")
-
-
-def _date_picker_kb() -> InlineKeyboardMarkup:
-    today = date.today()
-    yesterday = today - timedelta(days=1)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(
-                text=f"Сегодня ({today.strftime('%d.%m')})",
-                callback_data=f"lesson_date:{today.isoformat()}",
-            ),
-            InlineKeyboardButton(
-                text=f"Вчера ({yesterday.strftime('%d.%m')})",
-                callback_data=f"lesson_date:{yesterday.isoformat()}",
-            ),
-        ],
-        [InlineKeyboardButton(text="📅 Другая дата", callback_data="lesson_date:manual")],
-        [InlineKeyboardButton(text="« Отмена", callback_data="teacher:cancel_lesson")],
-    ])
 
 
 @router.callback_query(F.data == "admin:record_lesson", AdminOnly())
@@ -66,6 +47,6 @@ async def cb_admin_rl_teacher(
     await state.set_state(RecordLessonStates.choosing_date)
     await callback.message.edit_text(
         "<b>Отметить занятие</b>\nВыберите дату:",
-        reply_markup=_date_picker_kb(),
+        reply_markup=kb_lesson_date(),
     )
     await callback.answer()

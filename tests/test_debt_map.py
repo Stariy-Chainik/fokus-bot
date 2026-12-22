@@ -7,7 +7,8 @@ import asyncio
 
 from bot.models import Teacher, Lesson, StudentPeriodPayment
 from bot.models.enums import LessonType, PaymentStatus
-from bot.services.payment_service import PaymentService, debtors_summary, period_collection
+from bot.services.payment_collection import debtors_summary, period_collection
+from bot.services.payment_service import PaymentService
 
 
 def _run(coro):
@@ -181,7 +182,7 @@ def test_since_period_empty_means_all_time():
 
 def test_build_debtor_rows_sorts_and_skips_unknown_students(caplog):
     from bot.models import Student
-    from bot.services.payment_service import build_debtor_rows
+    from bot.services.payment_collection import build_debtor_rows
     students = {
         "STU-1": Student("STU-1", "Иванов", parent_tg_ids=[100]),
         "STU-2": Student("STU-2", "Петров"),

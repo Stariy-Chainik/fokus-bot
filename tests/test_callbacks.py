@@ -2,6 +2,7 @@
 import io
 import re
 import tokenize
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,8 @@ def _literals(src: str):
             yield raw[1:-1]
 
 
-def _corpus() -> list[tuple[str, str]]:
+@lru_cache(maxsize=1)          # исходники читаются один раз на все классы callback
+def _corpus() -> tuple[tuple[str, str], ...]:
     """Литералы bot/, похожие на callback: без пробелов, с префиксом известного класса.
 
     Так ловятся и callback_data=..., и cb("…", "…") экранов, и сборка через переменные.
@@ -67,7 +69,7 @@ def _corpus() -> list[tuple[str, str]]:
             if " " in sample or not sample.startswith(prefixes) or sample.endswith(":"):
                 continue
             out.append((sample, str(path.relative_to(BOT))))
-    return out
+    return tuple(out)
 
 
 # Литералы-«заготовки» префикса (дальше строка достраивается в клавиатуре) — не кнопки.

@@ -10,109 +10,30 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, timedelta
-from types import SimpleNamespace
-from typing import Any, cast
+from datetime import date
 
 from aiohttp import web
 
+from bot.api.admin_activity import activity_count, register_activity_routes
+from bot.api.admin_payments import register_payment_routes, student_bill
+from bot.api.common import auth_tg_id, billing_mode as _mode, dp_get as _dp_get, json_response as _json, student_competitions
 from bot.utils.groups import lesson_group_title
-from bot.handlers.admin.bills.helpers import _send_bill_to_parents, _student_group_names
 from bot.models.enums import LessonType, PaymentStatus
-from bot.services import payment_ledger
 from bot.services.kindergarten import is_kindergarten_group
 from bot.services import birthdays, schedule_pilot
 from bot.services.dance_rank import is_ballroom_group, profile as dance_profile
-from bot.services.payment_methods import ADMIN_MANUAL
-from bot.services.payment_service import (
-    debtors_summary, lesson_collection, payment_lock, period_collection, subscription_collection,
-)
-from bot.services.pending_queue import rest_for_keys, settle_actions
+from bot.services.payment_collection import debtors_summary, lesson_collection, period_collection, subscription_collection
 from bot.services.student_flow import month_flow
 from bot.services.profit_service import calculate_profit_lesson
 from bot.services.student_service import has_short_tariff
 from bot.utils.attendees import parse_attendees
-from bot.services.rosters import group_members
-from bot.utils.dates import current_period, last_periods
-from bot.utils.locks import InProgressGuard
-from bot.utils.telegram_auth import verify_init_data
+from bot.utils.dates import current_period, last_periods, prev_period
 from config.settings import settings
-from bot.services.parent_notifier import notify_payment_confirmed
 from bot.services.subscription_frequency import frequency_info, set_frequency
 
 logger = logging.getLogger(__name__)
 
 PREFIX = "/api/admin"
-_confirming = InProgressGuard()
-
-
-def _json(data, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
-
-
-def auth_tg_id(request: web.Request) -> int | None:
-    """tg_id из проверенного initData; в dev-режиме — из настроек по заголовку `dev`."""
-    header = request.headers.get("Authorization", "")
-    if header.startswith("tma "):
-        parsed = verify_init_data(header[4:], settings.bot_token)
-        if not parsed or not isinstance(parsed.get("user"), dict):
-            return None
-        tg_id = parsed["user"].get("id")
-        return tg_id if isinstance(tg_id, int) else None
-    if header == "dev" and settings.miniapp_dev_tg_id:
-        return settings.miniapp_dev_tg_id
-    return None
-
-
-def auth_max_id(request: web.Request) -> int | None:
-    """MAX user id из проверенного initData мини-приложения MAX (`Authorization: max <initData>`).
-
-    Подпись — тем же алгоритмом, что у Telegram, ключ — токен бота MAX (dev.max.ru/docs/webapps/validation).
-    Кабинеты администратора, педагога и родителя этот заголовок не принимают — только спортсмена."""
-    header = request.headers.get("Authorization", "")
-    if header.startswith("max ") and settings.max_bot_token:
-        parsed = verify_init_data(header[4:], settings.max_bot_token)
-        if not parsed or not isinstance(parsed.get("user"), dict):
-            return None
-        max_id = parsed["user"].get("id")
-        return max_id if isinstance(max_id, int) else None
-    if header == "devmax" and settings.miniapp_dev_max_id:
-        return settings.miniapp_dev_max_id
-    return None
-
-
-def max_user_name(request: web.Request) -> str:
-    """Имя пользователя MAX из initData — для сообщения администраторам о новой привязке."""
-    header = request.headers.get("Authorization", "")
-    parsed = verify_init_data(header[4:], settings.max_bot_token) if header.startswith("max ") else None
-    user = (parsed or {}).get("user") or {}
-    name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
-    return name + (f" @{user['username']}" if user.get("username") else "")
-
-
-def _dp_get(dp, key: str):
-    data = getattr(dp, "workflow_data", dp)
-    return data.get(key) if hasattr(data, "get") else None
-
-
-def _prev_period(period: str) -> str:
-    year, month = int(period[:4]), int(period[5:7])
-    return f"{year - 1}-12" if month == 1 else f"{year}-{month - 1:02d}"
-
-
-def _bill_summary(bills: dict, payments: list) -> dict:
-    """Итоги счёта месяца: начислено / оплачено / остаток (read-only, без синхронизации строк)."""
-    paid_map = payment_ledger.paid_sums(payments)
-    total = sum(agg.total for agg in bills.values())
-    paid = sum(min(paid_map.get(key, 0), agg.total) for key, agg in bills.items())
-    rest = sum(max(agg.total - paid_map.get(key, 0), 0) for key, agg in bills.items())
-    return {"total": total, "paid": paid, "rest": rest}
-
-
-def _mode(group) -> str:
-    return getattr(group.billing_mode, "value", str(group.billing_mode))
-
-
 _background: set = set()          # фоновые задачи API (обход турниров) — ссылка, чтобы сборщик не отменил
 
 
@@ -121,7 +42,6 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
     student_repo = dp["student_repo"]
     teacher_repo = dp["teacher_repo"]
     group_repo = dp["group_repo"]
-    branch_repo = dp["branch_repo"]
     student_group_repo = dp["student_group_repo"]
     lesson_repo = dp["lesson_repo"]
     override_repo = dp["subscription_override_repo"]
@@ -130,7 +50,6 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
     payment_service = dp["payment_service"]
     student_service = dp["student_service"]
     salary_service = dp["salary_service"]
-    client_repo = dp["client_repo"]
     profit_service = dp["profit_service"]
 
     def admin_only(handler):
@@ -153,11 +72,6 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
     async def _groups_by_id() -> dict:
         return {g.group_id: g for g in await group_repo.get_all(include_archived=True)}
 
-    async def _student_bill(student_id: str, period: str) -> tuple[dict, dict]:
-        bills = await payment_service.compute_bills_for_student_period(student_id, period)
-        payments = await payment_repo.get_by_student_and_period(student_id, period)
-        return bills, _bill_summary(bills, payments)
-
     # ── профиль и сводка ─────────────────────────────────────────────────
     async def me(request: web.Request, user) -> web.Response:
         # имя — из карточки педагога, если админ ведёт занятия (для приветствия в кабинете)
@@ -172,7 +86,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         current = current_period()
         ym = request.query.get("ym") or ""
         period = ym if re.fullmatch(r"\d{4}-\d{2}", ym) and ym <= current else current
-        prev = _prev_period(current)
+        prev = prev_period(current)
         ledger = await payment_service.compute_ledger_map(since_period=settings.debtors_since_period or None)
         collected = period_collection(ledger, period)
         subs = subscription_collection(ledger, period)
@@ -225,10 +139,10 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
             },
             "studentsCount": len(await student_repo.get_all()),
             "flow": (await _flow(period)).counts,                   # плитки «пришли / ушли» (16.10.2026)
-            "activityToday": await _activity_count(today),
+            "activityToday": await activity_count(dp, today),
             "competitions": await _competition_month(period),       # плитка «🏆 Турниры» (10.11.2026)
             # колокольчик «События»: новые с последнего просмотра (?seen= — ts последнего просмотренного события)
-            "activityNew": await _activity_count(request.query.get("seen") or today, strict=bool(request.query.get("seen"))),
+            "activityNew": await activity_count(dp, request.query.get("seen") or today, strict=bool(request.query.get("seen"))),
         })
 
     FLOW_MONTHS = 6                                   # помесячная статистика на экране «Движение учеников»
@@ -240,7 +154,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         if repo is not None:
             try:
                 # с прошлого месяца: день ухода «со следующего месяца» записан месяцем раньше
-                events = await repo.since(f"{_prev_period(since)}-01")
+                events = await repo.since(f"{prev_period(since)}-01")
             except Exception as exc:                  # лента вспомогательная — сводка важнее
                 logger.warning("Лента изменений недоступна: %s", exc)
         return (await dp["student_group_repo"].get_all(), events,
@@ -262,105 +176,6 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         reports = {m: month_flow(m, *data) for m in months}
         return _json({**reports[period].as_dict(),
                       "months": [{"ym": m, **reports[m].counts} for m in months]})
-
-    async def pay_breakdown(request: web.Request, user) -> web.Response:
-        """Оплаты месяца: филиалы → группы → ученики (плитка «Не оплатили за …»)."""
-        from bot.services.payment_breakdown import month_breakdown
-        return _json(await month_breakdown(dp, request.query.get("ym") or current_period()))
-
-    async def _activity_count(since: str, strict: bool = False) -> int:
-        repo = _dp_get(dp, "activity_repo")
-        if repo is None:
-            return 0
-        try:
-            events = await repo.since(since)
-            return sum(1 for e in events if e.ts > since) if strict else len(events)
-        except Exception as exc:                  # лента вспомогательная — сводка важнее
-            logger.warning("Лента изменений недоступна: %s", exc)
-            return 0
-
-    # ── лента изменений ──────────────────────────────────────────────────
-    _ID_RE = re.compile(r"\b(STU|GRP|TCH)-\d{4}\b")
-
-    async def _activity_names() -> dict:
-        names = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
-        names.update({g.group_id: g.name for g in await group_repo.get_all(include_archived=True)})
-        names.update({t.teacher_id: t.name for t in await teacher_repo.get_all()})
-        return names
-
-    async def _actor_labels(actors: set) -> dict:
-        """tg_id → кто это: педагог по имени, администратор, родитель; 0 — система/ЮКасса."""
-        users = {u.tg_id: u for u in await user_repo.get_all()}
-        teachers = {t.teacher_id: t.name for t in await teacher_repo.get_all()}
-        out = {}
-        for tg in actors:
-            u = users.get(tg)
-            if not tg:
-                out[tg] = ""
-            elif u is not None and u.teacher_id and not u.is_admin:
-                out[tg] = teachers.get(u.teacher_id, "педагог")
-            elif u is not None and u.is_admin:
-                out[tg] = "админ" + (f" ({teachers[u.teacher_id]})" if u.teacher_id in teachers else "")
-            else:
-                out[tg] = "родитель"
-        return out
-
-    async def activity(request: web.Request, user) -> web.Response:
-        """Все изменения за N дней: оплаты, занятия, заявки, выплаты, ученики, группы, педагоги."""
-        repo = _dp_get(dp, "activity_repo")
-        if repo is None:
-            return _json({"error": "unavailable"}, status=503)
-        try:
-            days = max(1, min(int(request.query.get("days") or 1), 90))
-        except ValueError:
-            return _json({"error": "bad_request"}, status=400)
-        kind = request.query.get("kind") or ""
-        since = (date.today() - timedelta(days=days - 1)).isoformat()
-        events = [e for e in await repo.since(since) if not kind or e.kind == kind]
-        names = await _activity_names()
-        labels = await _actor_labels({e.actor for e in events})
-        pretty = lambda text: _ID_RE.sub(lambda m: names.get(m.group(0), m.group(0)), text)  # noqa: E731
-        out = [{"ts": e.ts, "kind": e.kind, "text": pretty(e.text),
-                "who": labels.get(e.actor, "") or ("ЮКасса" if e.kind == "payment" and not e.actor else ""),
-                "ref": e.ref, **_activity_link(e)} for e in events]
-        return _json({"days": days, "since": since, "events": out, "latest": events[0].ts if events else ""})
-
-    _YM_RE = re.compile(r"\b(20\d{2}-\d{2})\b")
-
-    def _activity_link(e) -> dict:
-        """Куда ведёт тап по событию: ученик (оплата — его счёт за месяц из текста), группа, педагог;
-        `hasFile` — к событию приложен чек (ref `STU-… file:<file_id>`)."""
-        raw_ref = (e.ref or "").strip()
-        ref = raw_ref.split()[0] if raw_ref else ""
-        out: dict = {"hasFile": " file:" in (e.ref or "")}
-        ym = _YM_RE.search(e.text or "")
-        if ref.startswith("STU-"):
-            out.update({"studentId": ref, "ym": ym.group(1) if ym and e.kind == "payment" else ""})
-        elif ref.startswith("GRP-"):
-            out["groupId"] = ref
-        elif ref.startswith("TCH-"):
-            out["teacherId"] = ref
-        return out
-
-    async def activity_file(request: web.Request, user) -> web.Response:
-        """Чек, приложенный к событию (ts + ref из ленты): скачивается через Bot API, file_id наружу не уходит."""
-        repo = _dp_get(dp, "activity_repo")
-        ts, ref = request.query.get("ts") or "", request.query.get("ref") or ""
-        if repo is None or " file:" not in ref:
-            return _json({"error": "not_found"}, status=404)
-        if not any(e.ts == ts and e.ref == ref for e in await repo.get_all()):
-            return _json({"error": "not_found"}, status=404)
-        if bot is None:
-            return _json({"error": "bot_unavailable"}, status=503)
-        try:
-            file = await bot.get_file(ref.split(" file:", 1)[1])
-            buf = await bot.download_file(file.file_path)
-        except Exception as exc:
-            logger.warning("Чек события %s не скачан: %s", ts, exc)
-            return _json({"error": "file_unavailable"}, status=502)
-        import mimetypes
-        ctype = mimetypes.guess_type(file.file_path or "")[0] or "application/octet-stream"
-        return web.Response(body=buf.read() if hasattr(buf, "read") else buf, content_type=ctype)
 
     async def _today_by_teacher(lessons_today: list) -> list[dict]:
         """Раскрывающийся список на сводке: педагог → его занятия за сегодня и прибыль школы.
@@ -446,15 +261,6 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         d = await month_lessons(dp, sid, request.query.get("ym") or current_period())
         return _json({"student": {"id": sid, "name": student.name}, **d})
 
-    async def _competitions(student_id: str, limit: int = 10) -> list[dict]:
-        """Результаты турниров ФТСАРР ученика — свежие первыми (лист competition_results)."""
-        from bot.services import competition_results
-        repo = _dp_get(dp, "competition_result_repo")
-        if repo is None:
-            return []
-        names = {s.student_id: s.name for s in await student_repo.get_all(include_archived=True)}
-        return competition_results.view(await repo.get_for_student(student_id), names)[:limit]
-
     async def _competition_month(period: str) -> dict:
         """Плитка сводки: сколько турниров и наших пар за месяц."""
         from bot.services import competition_results
@@ -497,7 +303,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
         period = current_period()
         months = []
         for ym in last_periods(3):
-            _, summary = await _student_bill(sid, ym)
+            _, summary = await student_bill(payment_service, payment_repo, sid, ym)
             months.append({"period": ym, **summary})
         debt = sum(m["rest"] for m in months if m["period"] < period)
         s = card.student
@@ -525,7 +331,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
             "dance": dance_profile(s, ballroom),
             # дата рождения — возраст и возрастная группа ФТСАРР у бальников (решение владельца 08.11.2026)
             "birth": birthdays.view(s, ballroom),
-            "competitions": await _competitions(sid),   # результаты турниров ФТСАРР (решение владельца 10.11.2026)
+            "competitions": await student_competitions(dp, sid),   # результаты турниров ФТСАРР (решение владельца 10.11.2026)
             "teachers": card.teacher_names,
             "groups": [{"id": g.group_id, "name": g.group.name if g.group else g.group_id,
                         "branch": g.branch_name, "mode": _mode(g.group) if g.group else None,
@@ -555,7 +361,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
 
     # ── педагоги ─────────────────────────────────────────────────────────
     async def teachers(request: web.Request, user) -> web.Response:
-        prev = _prev_period(current_period())
+        prev = prev_period(current_period())
         groups = await _groups_by_id()
         tg_rows = await dp["teacher_group_repo"].get_all()
         out = []
@@ -604,230 +410,11 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
             "periodSubmit": settings.teacher_period_submit_enabled,
         })
 
-    # ── подтверждение оплаты ─────────────────────────────────────────────
-    async def pay_groups(request: web.Request, user) -> web.Response:
-        branches = sorted(await branch_repo.get_all(), key=lambda b: b.name)
-        groups = await group_repo.get_all()
-        counts: dict[str, int] = {}
-        for gids in (await student_group_repo.get_map_by_student()).values():
-            for gid in gids:
-                counts[gid] = counts.get(gid, 0) + 1
-        out = []
-        for b in branches:
-            out.append({"id": b.branch_id, "name": b.name, "groups": [
-                {"id": g.group_id, "name": g.name, "mode": _mode(g), "price": g.price_full,
-                 "students": counts.get(g.group_id, 0)}
-                for g in sorted(groups, key=lambda g: (g.sort_order, g.name)) if g.branch_id == b.branch_id
-            ]})
-        return _json({"branches": out})
-
-    async def pay_students(request: web.Request, user) -> web.Response:
-        period = request.query.get("ym") or current_period()
-        group_id = request.query.get("group") or ""
-        if group_id:
-            members = await group_members(student_repo, student_group_repo, group_id)
-        else:
-            members = sorted(await student_repo.get_all(), key=lambda s: s.name.lower())
-        # одна карта «начислено/оплачено» на всех: счёт по каждому ученику отдельно («Все ученики» —
-        # 150 расчётов по всем занятиям) открывал экран несколько секунд
-        ledger = await payment_service.compute_ledger_map(since_period=period, until_period=period)
-        totals: dict[str, dict] = {}
-        for (sid, _tid, ym), (accrued, paid) in ledger.items():
-            if ym != period:
-                continue
-            t = totals.setdefault(sid, {"total": 0, "paid": 0, "rest": 0})
-            t["total"] += accrued
-            t["paid"] += min(paid, accrued)
-            t["rest"] += max(accrued - paid, 0)
-        out = [{"id": s.student_id, "name": s.name, **totals.get(s.student_id, {"total": 0, "paid": 0, "rest": 0})}
-               for s in members]
-        return _json({"period": period, "students": out})
-
-    async def pay_student(request: web.Request, user) -> web.Response:
-        sid = request.match_info["sid"]
-        period = request.query.get("ym") or current_period()
-        student = await student_repo.get_by_id(sid)
-        if student is None:
-            return _json({"error": "not_found"}, status=404)
-        ledgers = await payment_service.ledger_for(student, period)
-        positions = []
-        for key, ledger in ledgers.items():
-            positions.append({
-                "key": key, "name": ledger.name, "group": ledger.group, "subscription": ledger.subscription,
-                "accrued": ledger.accrued, "paid": ledger.paid, "remainder": ledger.remainder,
-                "paidRows": [{"id": p.payment_id, "amount": p.total_amount, "date": (p.paid_at or "")[:10],
-                              "method": p.payment_method or ""} for p in ledger.paid_rows],
-                "pending": {"id": ledger.pending.payment_id, "amount": ledger.pending.total_amount} if ledger.pending else None,
-                "unpaidLessons": sum(1 for m in payment_ledger.lesson_marks(
-                    ledger.items, ledger.paid, payment_ledger.linked_ids(ledger.paid_rows)) if not m["paid"]),
-            })
-        return _json({"student": {"id": sid, "name": student.name}, "period": period, "positions": positions})
-
-    async def pay_marks(request: web.Request, user) -> web.Response:
-        sid = request.match_info["sid"]
-        period = request.query.get("ym") or current_period()
-        key = request.query.get("key", "")
-        student = await student_repo.get_by_id(sid)
-        if student is None:
-            return _json({"error": "not_found"}, status=404)
-        marks, ledger = await payment_service.teacher_lesson_marks(student, period, key)
-        if ledger is None:
-            return _json({"error": "not_found"}, status=404)
-        return _json({
-            "student": {"id": sid, "name": student.name}, "period": period,
-            "ledger": {"key": key, "name": ledger.name, "group": ledger.group,
-                       "accrued": ledger.accrued, "paid": ledger.paid, "remainder": ledger.remainder},
-            "marks": [{"lessonId": m["lesson_id"], "date": m["date"], "durationMin": m["duration_min"],
-                       "amount": m["amount"], "paid": m["paid"], "lessonType": m.get("lesson_type")} for m in marks],
-        })
-
-    async def pay_confirm(request: web.Request, user) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:
-            return _json({"error": "bad_request"}, status=400)
-        sid, period, key = body.get("studentId"), body.get("periodMonth"), body.get("key")
-        amount = body.get("amount")
-        method = body.get("method") or ADMIN_MANUAL
-        lessons = [x for x in (body.get("lessonIds") or []) if isinstance(x, str)]
-        if not all(isinstance(x, str) and x for x in (sid, period, key)) or not isinstance(amount, int) or amount <= 0:
-            return _json({"error": "bad_request"}, status=400)
-        student = await student_repo.get_by_id(sid)
-        if student is None:
-            return _json({"error": "not_found"}, status=404)
-        async with payment_lock(sid, period):             # общий замок с педагогом и очередью решений
-            # экран мог устареть (оплату уже отметил другой админ или педагог): лишнее не проводим молча
-            rest = rest_for_keys(await payment_service.ledger_for(student, period), [key])
-            if amount > rest and not bool(body.get("force")):
-                return _json({"error": "overpay", "needsConfirm": True, "amount": amount, "rest": rest}, status=409)
-            credited, rows = await payment_service.record_payment(
-                sid, student.name, period, amount, user.tg_id, [key], "отмечено вручную", method,
-                lesson_ids=lessons,
-            )
-        logger.info("Mini App: админ %s отметил оплату %d руб.: %s %s %s", user.tg_id, credited, sid, period, key)
-        # заявка родителя (наличные/чек), которую покрыла эта отметка, уходит из «Ждут решения»
-        await settle_actions(_dp_get(dp, "pending_repo"), payment_service, student, period, credited, user.tg_id)
-        await notify_payment_confirmed(_dp_get(dp, "notifier"), student, period, credited)
-        return _json({"credited": credited, "rows": rows, "overpaid": max(0, credited - rest)})
-
-    async def pay_cancel(request: web.Request, user) -> web.Response:
-        """«Убрать оплату»: снять ошибочную отметку — строка удаляется, остаток месяца пересчитывается."""
-        pid = request.match_info["pid"]
-        row = await payment_service.cancel_payment(pid, user.tg_id, (request.query.get("reason") or "")[:120])
-        if row is None:
-            return _json({"error": "not_found", "message": "Оплата не найдена или уже снята"}, status=404)
-        logger.info("Mini App: админ %s снял оплату %s — %d ₽, %s %s", user.tg_id, pid, row.total_amount,
-                    row.student_id, row.period_month)
-        return _json({"ok": True, "amount": row.total_amount, "studentId": row.student_id, "period": row.period_month})
-
-    async def pay_confirm_invoice(request: web.Request, user) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:
-            return _json({"error": "bad_request"}, status=400)
-        payment_id = body.get("paymentId")
-        method = body.get("method") or ADMIN_MANUAL
-        if not isinstance(payment_id, str) or not payment_id:
-            return _json({"error": "bad_request"}, status=400)
-        if payment_id in _confirming:
-            return _json({"error": "in_progress"}, status=409)
-        _confirming.add(payment_id)
-        try:
-            payment = await payment_repo.get_by_id(payment_id)
-            ok = await payment_service.confirm_payment(payment_id, user.tg_id, method)
-        finally:
-            _confirming.discard(payment_id)
-        if ok and payment is not None:
-            student = await student_repo.get_by_id(payment.student_id)
-            await settle_actions(_dp_get(dp, "pending_repo"), payment_service, student, payment.period_month,
-                                 payment.total_amount, user.tg_id)
-            await notify_payment_confirmed(_dp_get(dp, "notifier"), student, payment.period_month, payment.total_amount)
-        return _json({"ok": ok})
-
-    # ── счёт ученика ─────────────────────────────────────────────────────
-    async def bill(request: web.Request, user) -> web.Response:
-        sid = request.match_info["sid"]
-        period = request.query.get("ym") or current_period()
-        student = await student_repo.get_by_id(sid)
-        if student is None:
-            return _json({"error": "not_found"}, status=404)
-        bills, summary = await _student_bill(sid, period)
-        pay_rows = await payment_repo.get_by_student_and_period(sid, period)
-        paid_map, linked = payment_ledger.paid_sums(pay_rows), payment_ledger.paid_lesson_ids(pay_rows)
-        rows = []
-        for key, agg in bills.items():
-            paid = paid_map.get(key, 0)
-            rows.append({
-                "key": key, "name": agg.name, "group": getattr(agg, "group", False), "subscription": agg.subscription,
-                "total": agg.total, "paid": min(paid, agg.total), "rest": max(agg.total - paid, 0),
-                # галочки в счёте нажимаются: lessonId — чтобы отметить оплату именно за эти занятия
-                "items": [{"lessonId": m["lesson_id"], "date": m["date"], "durationMin": m["duration_min"],
-                           "amount": m["amount"], "paid": m["paid"]}
-                          for m in payment_ledger.lesson_marks(agg.items, paid, linked.get(key, set()))],
-            })
-        # Прямая оплата видна в счёте, но не входит в выбор оплаты и сбор школы.
-        direct_rows = []
-        for direct in await payment_service.direct_pay_rows(sid, period):
-            direct_rows.append({
-                "teacherId": direct.teacher_id, "name": direct.name, "total": direct.total,
-                "items": [{"lessonId": item.lesson_id, "date": item.date, "durationMin": item.duration_min,
-                           "amount": item.amount} for item in direct.lessons],
-            })
-        return _json({
-            "student": {"id": sid, "name": student.name}, "period": period,
-            "groups": await _student_group_names(sid, student_group_repo, group_repo),
-            "rows": rows, "directRows": direct_rows, **summary,
-        })
-
-    async def bill_send(request: web.Request, user) -> web.Response:
-        if bot is None:
-            return _json({"error": "bot_unavailable"}, status=503)
-        sid = request.match_info["sid"]
-        period = request.query.get("ym") or current_period()
-        student = await student_repo.get_by_id(sid)
-        if student is None:
-            return _json({"error": "not_found"}, status=404)
-        group_names = await _student_group_names(sid, student_group_repo, group_repo)
-        result = await _send_bill_to_parents(
-            cast(Any, SimpleNamespace(bot=bot)), student, period, group_names, payment_service, client_repo,
-        )
-        if result.skip_reason == "settled":
-            return _json({"error": "nothing_to_send", "message": "Счёт уже оплачен"}, status=409)
-        if result.skip_reason:
-            return _json({"error": "nothing_to_send"}, status=409)
-        return _json({"recipients": result.recipients, "sentTo": result.sent_to})
-
-    # ── должники ─────────────────────────────────────────────────────────
-    async def debtors(request: web.Request, user) -> web.Response:
-        period = current_period()
-        debt_map = await payment_service.compute_debt_map(since_period=settings.debtors_since_period or None)
-        students_by_id = {s.student_id: s for s in await student_repo.get_all()}
-        groups_of = await student_group_repo.get_map_by_student()          # для фильтра по филиалу/группе
-        out = []
-        for sid, months in debt_map.items():
-            s = students_by_id.get(sid)
-            if s is None or not months:
-                continue
-            closed = sum(a for ym, a in months.items() if ym < period)
-            out.append({"id": sid, "name": s.name, "months": dict(sorted(months.items())),
-                        "closedTotal": closed, "currentTotal": months.get(period, 0), "hasParent": bool(s.parent_addrs),
-                        "groups": list(groups_of.get(sid, []))})
-        out.sort(key=lambda r: (-r["closedTotal"], -r["currentTotal"], r["name"]))
-        return _json({"period": period, "debtors": out})
-
     routes = [
-        ("GET", "/me", me), ("GET", "/home", home), ("GET", "/flow", flow), ("GET", "/activity", activity),
-        ("GET", "/pay/breakdown", pay_breakdown),
-        ("GET", "/activity/file", activity_file),
+        ("GET", "/me", me), ("GET", "/home", home), ("GET", "/flow", flow),
         ("GET", "/students", students), ("GET", "/students/{sid}", student_card),
         ("GET", "/students/{sid}/lessons", student_lessons), ("PUT", "/students/{sid}/frequency", student_frequency),
         ("GET", "/teachers", teachers), ("GET", "/teachers/{tid}", teacher_card),
-        ("GET", "/pay/groups", pay_groups), ("GET", "/pay/students", pay_students),
-        ("GET", "/pay/student/{sid}", pay_student), ("GET", "/pay/marks/{sid}", pay_marks),
-        ("POST", "/pay/confirm", pay_confirm), ("POST", "/pay/confirm-invoice", pay_confirm_invoice),
-        ("DELETE", "/payments/{pid}", pay_cancel),
-        ("GET", "/bill/{sid}", bill), ("POST", "/bill/{sid}/send", bill_send),
-        ("GET", "/debtors", debtors),
         ("GET", "/competitions", competitions), ("POST", "/competitions/sync", competitions_sync),
     ]
     for method, path, handler in routes:
@@ -836,6 +423,8 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
     from bot.api.admin_lessons import register_lesson_routes
     from bot.api.admin_manage import register_manage_routes
     from bot.api.admin_recalculation import register_recalculation_routes
+    register_activity_routes(app, dp, admin_only, PREFIX, bot)
+    register_payment_routes(app, dp, admin_only, PREFIX, bot)
     register_finance_routes(app, dp, admin_only, PREFIX, bot=bot)
     register_lesson_routes(app, dp, admin_only, PREFIX)
     register_manage_routes(app, dp, admin_only, PREFIX, bot)

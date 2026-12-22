@@ -87,6 +87,12 @@ def prev_period(period: str) -> str:
     return f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
 
 
+def shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    """(год, месяц) через `delta` месяцев: (2026, 1), -1 → (2025, 12)."""
+    index = year * 12 + (month - 1) + delta
+    return index // 12, index % 12 + 1
+
+
 def periods_since(start: str, end: str | None = None) -> list[str]:
     """Месяцы YYYY-MM от `start` по `end` (по умолчанию текущий) включительно, по порядку.
 
