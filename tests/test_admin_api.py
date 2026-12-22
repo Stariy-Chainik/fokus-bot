@@ -244,6 +244,24 @@ def test_teachers_list_and_card(api):
     assert card["submitted"] == ["2026-08"] and card["salary"] == 1500 + 1500 + 1333
 
 
+@pytest.mark.parametrize("tid, name, expected", [
+    ("TCH-0001", "Река Станислав", "Стандарт"),
+    ("TCH-0003", "Лобачев Иван", "Стандарт"),
+    ("TCH-0014", "Власов Кирилл", "Стандарт"),
+    ("TCH-0005", "Никишин Влад", "Латино"),
+    ("TCH-0007", "Хуснутдинов Назар", "Латино"),
+    ("TCH-0002", "Клецова Ангелина", "Латино"),
+    ("TCH-0013", "Хрушкова Валерия", "Латино"),
+    ("TCH-0006", "Лобачева Ксения", ""),
+])
+def test_teacher_card_specialization(api, tid, name, expected):
+    app, dp = api
+    dp["teacher_repo"].items[:] = [mk_teacher(tid, name)]
+    status, card = _call(app, "GET", f"/api/admin/teachers/{tid}")
+    assert status == 200 and card["name"] == name
+    assert card["specialization"] == expected
+
+
 def test_fixed_group_pay_note_is_current_and_admin_only(api, monkeypatch):
     app, dp = api
     monkeypatch.setattr(settings, "salary_duration_groups", "GRP-0001:45")

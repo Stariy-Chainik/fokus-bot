@@ -593,6 +593,7 @@ def register_admin_api(app: web.Application, dp, bot=None) -> None:
                 if settings.teacher_period_submit_enabled else [])       # сдача выключена — блока нет
         return _json({
             "id": t.teacher_id, "name": t.name, "tgId": t.tg_id,
+            "specialization": t.specialization,
             "rates": {"group": t.rate_group, "teacher": t.rate_for_teacher, "student": t.rate_for_student},
             "groups": [{"id": g, "name": groups[g].name} for g in gids if g in groups],
             "adminNotes": admin_notes,

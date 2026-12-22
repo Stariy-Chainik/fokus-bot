@@ -11,6 +11,18 @@ class User:
     teacher_id: Optional[str]  # None если просто администратор
 
 
+# Привязка к ID сохраняется при исправлении имени в справочнике педагогов.
+_TEACHER_SPECIALIZATIONS = {
+    "TCH-0001": "Стандарт",  # Река Станислав
+    "TCH-0003": "Стандарт",  # Лобачев Иван
+    "TCH-0014": "Стандарт",  # Власов Кирилл
+    "TCH-0005": "Латино",    # Никишин Влад
+    "TCH-0007": "Латино",    # Хуснутдинов Назар
+    "TCH-0002": "Латино",    # Клецова Ангелина
+    "TCH-0013": "Латино",    # Хрушкова Валерия
+}
+
+
 @dataclass
 class Teacher:
     teacher_id: str
@@ -19,6 +31,10 @@ class Teacher:
     rate_group: int             # рублей за 45 мин
     rate_for_teacher: int       # рублей за 45 мин (индивидуальное)
     rate_for_student: int       # рублей за 45 мин (для счёта ученика)
+
+    @property
+    def specialization(self) -> str:
+        return _TEACHER_SPECIALIZATIONS.get(self.teacher_id, "")
 
 
 @dataclass

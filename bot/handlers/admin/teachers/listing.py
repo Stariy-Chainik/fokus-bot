@@ -24,7 +24,7 @@ from bot.utils.dates import display_period
 
 from bot.handlers.filters import AdminOnly
 
-from ._base import router
+from ._base import router, teacher_card_header
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +88,6 @@ async def cb_teacher_card(
     if not teacher:
         await callback.answer("Педагог не найден", show_alert=True)
         return
-    tg_info = f"@tg_id: {teacher.tg_id}" if teacher.tg_id else "Telegram не привязан"
-
     gids = set(await teacher_group_repo.get_groups_for_teacher(teacher_id))
     groups = [g for g in await group_repo.get_all() if g.group_id in gids]
     branches = {b.branch_id: b.name for b in await branch_repo.get_all()}
@@ -110,9 +108,7 @@ async def cb_teacher_card(
 
     from bot.utils.format import format_money
     text = (
-        f"👨‍🏫 <b>{teacher.name}</b>\n"
-        f"ID: {teacher.teacher_id}\n"
-        f"{tg_info}\n\n"
+        f"{teacher_card_header(teacher)}"
         f"📊 Ставки (за 45 мин):\n"
         f"  Групповое: <b>{format_money(teacher.rate_group)}</b>\n"
         f"  Инд. педагогу: <b>{format_money(teacher.rate_for_teacher)}</b>\n"

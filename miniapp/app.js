@@ -740,6 +740,7 @@ SCREENS['a.teacher'] = async ({ id, ym }) => {
     <div class="chips scroll">${periodsSince(LESSONS_SINCE).map(m => `<button class="chip" aria-pressed="${m === period}" data-go="a.teacher" data-p='${esc(JSON.stringify({ id, ym: m }))}' data-replace="1">${MON_NOM[+m.slice(5) - 1]}</button>`).join('')}</div>
     ${r.lessons.length ? lessonsTotal(r.lessons, t.directPay) + `<div style="margin-top:10px">${lessonsByDay(r.lessons, t.directPay)}</div>` : '<div class="empty">В этом месяце занятий не отмечено</div>'}`;
   return { title: t.name, html: `
+    ${t.specialization ? `<div class="eyebrow">Специализация ${pill(esc(t.specialization), 'acc')}</div>` : ''}
     <div class="kpis">${kpi(fmt(t.rates.group), 'ставка — группа / 45 мин')}${kpi(fmt(t.rates.teacher), 'ставка — инд. / 45 мин')}${kpi(fmt(t.rates.student), 'цена для ученика / 45 мин')}${kpi(fmt(t.salary), `начислено за ${MON_NOM[+t.period.slice(5) - 1].toLowerCase()}`)}</div>
     ${t.isOwner ? '<div class="card pad" style="margin-top:10px;background:var(--warn-soft);border-color:var(--warn-soft)">👑 Руководитель: зарплата остаётся в прибыли</div>' : ''}
     ${(t.adminNotes || []).length ? `<div class="eyebrow">Пометки администратора</div><div class="card pad">${t.adminNotes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
