@@ -208,6 +208,24 @@ def test_matching_requires_a_unique_student_or_pair():
     assert students.match("Антон") == ()
 
 
+def test_telegram_draft_resolves_misha_and_zlata_as_zlata(tmp_path):
+    async def run():
+        pilot = SchedulePilot(CHAT, ADMIN_TG, "TCH-0001", tmp_path / "drafts.db")
+        await pilot.receive(_message("Расписание со мной\n16:00 Миша из Лата\n16:45 Миша и Злата\n17:30 Миша Злата 45"),
+                            1, edited=False)
+        zlata = Student("STU-0020", "Тестова Злата", partner_id="partner")
+        partner = Student("partner", "Примеров Михаил", partner_id=zlata.student_id)
+        draft, = await pilot.drafts([zlata, partner])
+        assert [(s["studentIds"], s["students"]) for s in draft["slots"]] == [
+            ([zlata.student_id], [zlata.name]),
+        ] * 3
+
+        restricted, = await pilot.drafts([partner])
+        assert all(not slot["studentIds"] for slot in restricted["slots"])
+
+    asyncio.run(run())
+
+
 def test_only_pilot_posts_are_stored_and_edits_replace_them(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="bot.services.schedule_pilot")
 

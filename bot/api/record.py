@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import date
 
 from bot.models.enums import GroupBillingMode, LessonType
+from bot.repositories.lesson_repo import SameDayGroupError
 from bot.utils.attendees import TRIAL_TIER, build_group_attendees_csv, parse_attendees, serialize_attendees
 from bot.services.lesson_service import SameDaySoloError
 from bot.utils.groups import hide_service_groups, merged_title
@@ -127,9 +128,7 @@ _recent: dict[tuple, tuple[float, asyncio.Future]] = {}
 
 def _request_key(teacher_id: str, body: dict) -> tuple:
     """Что считается тем же самым сохранением. Кабинет шлёт номер нажатия `requestId` (каждое «Сохранить» — свой):
-    повтор того же номера — сетевой дубль, а новое нажатие — новое занятие, даже если оно такое же (второе соло
-    в тот же день, 10.10.2026). Без номера (старая версия кабинета) — педагог, тип, дата, длительность, группа,
-    ученики, тарифы."""
+    повтор того же номера — сетевой дубль. Без номера (старая версия кабинета) ключ строится по полям запроса."""
     rid = body.get("requestId")
     if isinstance(rid, str) and 8 <= len(rid) <= 64:
         return (teacher_id, "rid", rid)
@@ -138,7 +137,9 @@ def _request_key(teacher_id: str, body: dict) -> tuple:
     tiers: dict = dict(raw_tiers) if isinstance(raw_tiers, dict) else {}
     if isinstance(raw_amounts, dict):                                          # своя сумма — другое сохранение
         tiers.update({f"amt:{k}": v for k, v in raw_amounts.items()})
+    merge = body.get("mergeGroupIds") if isinstance(body.get("mergeGroupIds"), list) else []
     return (teacher_id, body.get("kind"), body.get("date"), body.get("durationMin"), body.get("groupId") or "",
+            tuple(sorted(str(g) for g in merge)), body.get("confirmSameDay") is True,
             tuple(sorted(str(i) for i in ids)), tuple(sorted((str(k), str(v)) for k, v in tiers.items())))
 
 
@@ -151,7 +152,7 @@ async def record_create(dp, teacher, body: dict, bypass_period_lock: bool, *, le
     key = _request_key(teacher.teacher_id, body)
     while True:
         now = time.monotonic()
-        for k in [k for k, (ts, _) in _recent.items() if now - ts > REPEAT_WINDOW_SEC]:
+        for k in [k for k, (ts, pending) in _recent.items() if pending.done() and now - ts > REPEAT_WINDOW_SEC]:
             _recent.pop(k, None)
         hit = _recent.get(key)
         if hit is None:
@@ -170,6 +171,7 @@ async def record_create(dp, teacher, body: dict, bypass_period_lock: bool, *, le
         _recent.pop(key, None)
         fut.set_result(None)
         raise
+    _recent[key] = (time.monotonic(), fut)
     fut.set_result(result)
     return result
 
@@ -253,6 +255,7 @@ async def _record_create(dp, teacher, body: dict, bypass_period_lock: bool, *, l
             lesson = await lesson_service.create(
                 teacher=teacher, lesson_type=LessonType.GROUP, lesson_date=day, duration_min=duration,
                 attendees=csv, group_id=group.group_id, bypass_period_lock=bypass_period_lock,
+                allow_same_day=body.get("confirmSameDay") is True,
                 merged_groups=[g.group_id for g, _m in merged],
                 lesson_id=lesson_id,
             )
@@ -299,8 +302,8 @@ async def _record_create(dp, teacher, body: dict, bypass_period_lock: bool, *, l
                 "label": ", ".join(students[i].name for i in ids)}
     except PermissionError as exc:
         raise RecordError("period_locked", str(exc), status=409) from exc
-    except SameDaySoloError as exc:
-        # второе соло в тот же день — кабинет спросит и повторит с confirmSameDay
+    except (SameDaySoloError, SameDayGroupError) as exc:
+        # Кабинет предложит явно подтвердить второе занятие.
         raise RecordError("same_day", str(exc), status=409) from exc
     except ValueError as exc:
         raise RecordError("conflict", str(exc), status=409) from exc

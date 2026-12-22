@@ -219,18 +219,13 @@ def calculate_profit_lesson(
     lesson: Lesson,
     teacher: Teacher,
 ) -> ProfitLessonRow | None:
-    """Возвращает строку только для тарифицируемого занятия.
-
-    Зарплата экрана «Прибыль» учитывается только у занятия с ненулевой
-    клиентской выручкой — это зафиксированное текущее правило экрана.
-    Занятие без выручки от ученика попадает в расчёт, если приносит школе
-    аренду зала (``lesson_rent``).
-    """
+    """С октября 2026 начисление за группу входит в отчёт и при нулевой выручке занятия."""
     income = sum(row.amount for row in build_billing_rows(lesson, teacher))
     rent = lesson_rent(lesson) if income == 0 else 0
-    if income == 0 and rent == 0:
-        return None
     earned = calc_earned(lesson.type, lesson.duration_min, teacher, lesson.group_id, lesson.attendees, lesson.date)
+    paid_group = lesson.type == LessonType.GROUP and lesson.date >= "2026-10-01" and earned != 0
+    if not (income or rent or paid_group):
+        return None
     owner = is_owner(teacher.teacher_id)
     return ProfitLessonRow(
         lesson_id=lesson.lesson_id,

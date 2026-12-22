@@ -5,7 +5,7 @@ Billing-строки больше не хранятся: счёт ученика
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from bot.models import Lesson, Billing, Teacher
@@ -203,6 +203,41 @@ def build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool = 
     return rows
 
 
+def is_individual_charge(lesson: Lesson) -> bool:
+    from config.settings import settings
+    return lesson.type == LessonType.INDIVIDUAL or lesson.group_id in settings.revenue_share_group_map
+
+
+def individual_payer(student_id: str, period: str) -> str:
+    from config.settings import settings
+    rule = settings.individual_lesson_payers.get(student_id)
+    return rule.payer_id if rule and period >= rule.since else student_id
+
+
+def rows_for_payers(rows: list[Billing]) -> list[Billing]:
+    """Назначает уже рассчитанные доли плательщикам. В счёте одно занятие выбирается один раз."""
+    from config.settings import settings
+    if not settings.individual_lesson_payers:
+        return rows
+    own = []
+    transfers: dict[tuple[str, str], Billing] = {}
+    for row in rows:
+        payer = individual_payer(row.student_id, row.period_month) if row.lesson_type == "individual" else row.student_id
+        if payer == row.student_id:
+            own.append(row)
+            continue
+        key = (payer, row.lesson_id)
+        if key in transfers:
+            transfers[key].amount += row.amount
+        else:
+            transfers[key] = replace(row, student_id=payer, student_name="", exact=0.0)
+    for i, row in enumerate(own):
+        extra = transfers.pop((row.student_id, row.lesson_id), None)
+        if extra is not None:
+            own[i] = replace(row, amount=row.amount + extra.amount, exact=0.0)
+    return own + list(transfers.values())
+
+
 def _build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool = False) -> list[Billing]:
     """
     Строит виртуальные billing-строки.
@@ -239,13 +274,9 @@ def _build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool =
     if lesson.type == LessonType.GROUP:
         if not lesson.attendees:
             return []
-        from config.settings import settings
         # Занятия revenue-share групп (индивидуальные Яковлевой) в счетах
         # показываются как индивидуальные, а не групповые посещения.
-        row_type = (
-            "individual" if lesson.group_id in settings.revenue_share_group_map
-            else lesson.type.value
-        )
+        row_type = "individual" if is_individual_charge(lesson) else lesson.type.value
         for entry in parse_attendees(lesson.attendees, default_duration=lesson.duration_min):
             if entry.amount > 0:
                 row = _make(entry.student_id, "", entry.amount, entry.duration_min)

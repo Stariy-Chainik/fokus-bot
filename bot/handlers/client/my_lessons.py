@@ -15,6 +15,7 @@ from bot.keyboards.client import (
 )
 from bot.keyboards.calendar import kb_calendar
 from bot.services import PaymentService
+from bot.services.billing_service import individual_payer, is_individual_charge
 from bot.services.parent_views import history_hidden
 from bot.utils.dates import format_date_short_with_wd, display_period
 
@@ -88,7 +89,7 @@ async def _show_lessons(
             amount = month.mark(ls.lesson_id).amount
 
             # Групповые занятия без тарификации (абонемент/NONE) не показываем
-            if ls.type == LessonType.GROUP and amount == 0:
+            if not is_individual_charge(ls) and amount == 0:
                 continue
 
             seen_teachers.setdefault(ls.teacher_id, teacher_short)
@@ -104,7 +105,8 @@ async def _show_lessons(
             else:
                 type_tag = ""
             direct = (ls.type == LessonType.INDIVIDUAL
-                      and ls.teacher_id in settings.direct_pay_teacher_id_set)
+                      and ls.teacher_id in settings.direct_pay_teacher_id_set
+                      and individual_payer(student.student_id, ls.date[:7]) == student.student_id)
             if direct:
                 amount_part = " · оплата педагогу напрямую"
                 paid_icon = ""

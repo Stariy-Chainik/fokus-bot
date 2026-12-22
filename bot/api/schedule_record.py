@@ -89,7 +89,8 @@ def _record_body(slot: dict, day: str, action: dict, options: dict | None) -> di
         if not isinstance(submitted, dict):
             raise RecordError("attendance", "Проверь тарифы присутствовавших")
         tiers = {sid: submitted[sid] for sid in ids if submitted.get(sid) in ("full", "short", TRIAL_TIER)}
-    return {"kind": "group", "date": day, "groupId": group["id"], "studentIds": ids, "tiers": tiers, "durationMin": duration}
+    return {"kind": "group", "date": day, "groupId": group["id"], "studentIds": ids, "tiers": tiers,
+            "durationMin": duration, "confirmSameDay": action.get("allowNew") is True}
 
 
 async def _slot_outcome(

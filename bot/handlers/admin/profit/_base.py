@@ -120,7 +120,7 @@ def _profit_keyboard(
             text=f"🔍 {row.teacher_name}",
             callback_data=f"profit_detail:{row.teacher_id}:{period}",
         )]
-        for row in rows if row.income > 0
+        for row in rows if row.group_lessons or row.individual_lessons
     ]
     buttons.append([
         InlineKeyboardButton(text="« Назад", callback_data=back_callback)

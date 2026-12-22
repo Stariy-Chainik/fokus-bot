@@ -5,6 +5,7 @@ import pytest
 from config.settings import settings
 
 _RESET = {
+    "individual_lesson_payers": {},
     "direct_pay_teacher_ids": "",
     "billing_teacher_ids": "",
     "full_bill_teacher_ids": "",

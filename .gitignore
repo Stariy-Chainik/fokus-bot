@@ -19,3 +19,13 @@ db_export/
 .venv*/
 .env.prod
 .env.*
+
+# Внутренние отчёты школы и выгрузки с персональными данными
+/docs/CRM_AUDIT_*.md
+/docs/ftsarr_*.csv
+/docs/ftsarr_*.html
+/docs/*_20??.html
+/docs/*_20??.pdf
+
+# Разовый локальный выпуск с настройкой плательщика конкретного ученика
+/scripts/activate_individual_payer.py

@@ -5,13 +5,12 @@
 Фоном скачиваем его, получаем сумму перевода через настроенный AI API и сравниваем с заявкой.
 
 - совпала — в `pending_actions.receipt_check` пишем `ok:<сумма>` и молчим (сообщений нет, решение владельца);
-- не совпала — `diff:<сумма>`, администраторам и педагогам, которые решают заявку, сообщение с кнопкой
-  «Зачесть <сумма из чека>» (`pact:` с этой суммой), в «Ждут решения» строка «⚠️ в чеке …»;
+- не совпала — `diff:<сумма>`, предупреждение с обеими суммами подавшему заявку родителю,
+  администраторам и педагогам, которые решают заявку. У школы есть кнопка «Зачесть <сумма из чека>»;
 - не прочли (не чек, сумма не видна, низкая уверенность) — `unread`, без сообщений.
 
-Чек за несколько месяцев («Оплатить всё») — несколько заявок одного ученика за пару минут: сумма чека сверяется
-с их суммой, пометка `…:g`. Проверка ждёт `DELAY_SEC`, чтобы соседние заявки успели записаться, и идёт под замком
-ученика: повторные постановки того же чека выходят сразу, увидев пометку.
+Чек за несколько месяцев («Оплатить всё») сверяется с суммой заявок из одной отправки, пометка `…:g`.
+Проверка идёт под замком ученика: повторные постановки того же чека выходят сразу, увидев пометку.
 """
 from __future__ import annotations
 
@@ -21,16 +20,15 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
 from bot.repositories.pending_action_repo import KIND_RECEIPT, OPEN
+from bot.services.parent_notifier import parse_addr, resolve_notifier
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
-DELAY_SEC = 15.0          # соседние заявки одного чека («Оплатить всё») пишутся в лист по одной
-GROUP_WINDOW_SEC = 180    # заявки одного ученика ближе этого — один чек на несколько месяцев
+DELAY_SEC = 15.0
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 _deps: dict = {}
@@ -72,18 +70,18 @@ def enabled() -> bool:
     return bool(_deps.get("bot") and _deps.get("pending") and settings.receipt_check_enabled)
 
 
-def schedule(action, file_id: str = "", file_type: str = "", delay: float | None = None) -> None:
+def schedule(action, *, delay: float | None = None, group_ids: tuple[str, ...] = ()) -> None:
     """Поставить сверку в фон. Зовётся при создании заявки с файлом и после `set_file` (чек из MAX)."""
     if action is None or getattr(action, "kind", "") != KIND_RECEIPT or not enabled():
         return
-    fid = file_id or action.file_id
+    fid = action.file_id
     if not fid:
         return
     key = (action.action_id, fid)
     if key in _scheduled:
         return
     task = asyncio.get_running_loop().create_task(
-        _run(action.action_id, action.student_id, fid, DELAY_SEC if delay is None else delay))
+        _run(action.action_id, action.student_id, fid, DELAY_SEC if delay is None else delay, group_ids))
     _tasks.add(task)
     _scheduled.add(key)
 
@@ -92,6 +90,13 @@ def schedule(action, file_id: str = "", file_type: str = "", delay: float | None
         _scheduled.discard(key)
 
     task.add_done_callback(done)
+
+
+def schedule_group(actions: list, *, delay: float | None = None) -> None:
+    """Поставить сверку после записи всех месяцев одной отправки чека."""
+    group_ids = tuple(a.action_id for a in actions)
+    for action in actions:
+        schedule(action, delay=delay, group_ids=group_ids)
 
 
 def _lock(student_id: str) -> asyncio.Lock:
@@ -104,73 +109,58 @@ def _lock(student_id: str) -> asyncio.Lock:
     return lock
 
 
-async def _run(action_id: str, student_id: str, file_id: str, delay: float) -> None:
+async def _run(action_id: str, student_id: str, file_id: str, delay: float, group_ids: tuple[str, ...]) -> None:
     try:
         if delay:
             await asyncio.sleep(delay)
         try:
-            await _check(action_id, student_id, file_id)
+            await _check(action_id, student_id, file_id, group_ids)
         except _ReceiptProviderError as exc:
             if not exc.retryable:
                 raise
             logger.info("Сверка чека %s: повтор через %g с (%s)", action_id, _RETRY_DELAY_SEC, exc)
             # Не держим замок в паузе: соседняя сверка или ручное решение могут завершить заявку.
             await asyncio.sleep(_RETRY_DELAY_SEC)
-            await _check(action_id, student_id, file_id, retry=True)
+            await _check(action_id, student_id, file_id, group_ids)
     except Exception as exc:                        # сверка вспомогательная: заявка и кнопки живут без неё
         logger.warning("Сверка чека %s не выполнена: %s", action_id, _failure_detail(exc))
 
 
-async def _check(action_id: str, student_id: str, file_id: str, *, retry: bool = False) -> None:
+async def _check(action_id: str, student_id: str, file_id: str, group_ids: tuple[str, ...]) -> None:
     async with _lock(student_id):
         pending = _deps["pending"]
-        open_actions = await pending.get_open()
-        action = next((a for a in open_actions if a.action_id == action_id), None)
+        actions = await pending.get_all() if group_ids else await pending.get_open()
+        action = next((a for a in actions if a.action_id == action_id and a.status == OPEN), None)
         if action is None or action.receipt_check:        # решена или уже сверена вместе с соседней
             return
-        if (action.file_id or retry) and action.file_id != file_id:
-            return                                       # не перечитываем заменённый/не сохранённый при повторе файл
+        if action.file_id != file_id:
+            return                                       # файл заменили после постановки сверки
         data, mime = await _download(file_id)
         if data is None:
             return
         info = await _recognizer(data, mime)
-        group = _group(open_actions, action)
+        group = [a for a in actions if a.action_id in group_ids and a.kind == KIND_RECEIPT
+                 and a.student_id == student_id and a.parent_addr == action.parent_addr] or [action]
+        open_group = [a for a in group if a.status == OPEN and not a.receipt_check]
         if info is None or not info.amount:
-            await pending.set_receipt_check(action.action_id, "unread")
+            for a in open_group:
+                await pending.set_receipt_check(a.action_id, "unread")
             return
         amount = int(info.amount)
         claimed = sum(a.amount for a in group)
-        grouped = len(group) > 1 and amount != action.amount
-        ok = amount == action.amount or (grouped and amount == claimed)
-        value = f"{'ok' if ok else 'diff'}:{amount}" + (":g" if grouped else "")
-        for a in (group if grouped else [action]):
-            if not a.receipt_check:
-                await pending.set_receipt_check(a.action_id, value)
-                a.receipt_check = value
+        grouped = len(group) > 1
+        ok = amount == claimed
+        value = f"{'ok' if ok else 'diff'}:{amount}"
+        if grouped:
+            value += ":g" if ok else f":{claimed}:g"
+        saved = False
+        for a in open_group:
+            if await pending.set_receipt_check(a.action_id, value):
+                saved = True
         logger.info("Сверка чека %s: в чеке %d ₽, в заявке %d ₽ — %s", action.action_id, amount,
-                    claimed if grouped else action.amount, "совпало" if ok else "РАСХОЖДЕНИЕ")
-        if not ok:
-            await _alert(action, group if grouped else [action], amount, info.date)
-
-
-def _group(open_actions: list, action) -> list:
-    """Заявки-чеки того же ученика, поданные рядом по времени (один чек за несколько месяцев), включая саму."""
-    t0 = _ts(action.created_at)
-    out = [a for a in open_actions
-           if a.kind == KIND_RECEIPT and a.student_id == action.student_id and a.status == OPEN
-           and _near(_ts(a.created_at), t0)]
-    return out or [action]
-
-
-def _near(t1: Optional[datetime], t0: Optional[datetime]) -> bool:
-    return t1 is None or t0 is None or abs((t1 - t0).total_seconds()) <= GROUP_WINDOW_SEC
-
-
-def _ts(raw: str) -> Optional[datetime]:
-    try:
-        return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
-    except (TypeError, ValueError):
-        return None
+                    claimed, "совпало" if ok else "РАСХОЖДЕНИЕ")
+        if not ok and saved:
+            await _alert(action, group, amount, info.date)
 
 
 async def _download(file_id: str) -> tuple[Optional[bytes], str]:
@@ -412,6 +402,8 @@ async def _recipients(student_id: str) -> list[int]:
 
 
 async def _alert(action, group: list, amount: int, date: str) -> None:
+    from html import escape
+
     from bot.screens import cb
     from bot.screens.adapters import to_aiogram_markup
     from bot.services import activity
@@ -423,9 +415,14 @@ async def _alert(action, group: list, amount: int, date: str) -> None:
     claimed = sum(a.amount for a in group)
     single = len(group) == 1
     months = ", ".join(period_label(a.period_month).lower() for a in group)
-    text = (f"⚠️ Сумма в чеке не совпадает с {'заявкой' if single else 'заявками'}\n"
-            f"{action.student_name} · {months}\n"
-            f"В чеке: {format_money(amount)} · в {'заявке' if single else 'заявках'}: {format_money(claimed)}"
+    heading = f"⚠️ Сумма в чеке не совпадает с {'заявкой' if single else 'заявками'}"
+    summary = (f"{heading}\n{escape(action.student_name)} · {months}\n"
+               f"В чеке: {format_money(amount)} · в {'заявке' if single else 'заявках'}: {format_money(claimed)}")
+    await resolve_notifier(_deps["bot"]).send(
+        parse_addr(action.parent_addr),
+        f"{summary}\nОплата ждёт подтверждения школы. Если прикрепили другой чек, напишите администратору.",
+    )
+    text = (summary
             + ("" if single else f" ({' + '.join(format_amount(a.amount) for a in group)})")
             + (f"\nДата в чеке: {date}" if date else "")
             + ("\nЗачтите ровно сумму из чека или проверьте заявку в «Ждут решения»." if single

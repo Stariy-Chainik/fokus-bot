@@ -61,6 +61,7 @@ class PendingAction:
     held_by: str = ""         # наличные у педагога (teacher_id): зачтёт администратор, когда получит деньги
     receipt_check: str = ""   # сверка суммы в чеке (bot/services/receipt_check.py): `ok:7650` / `diff:4250` /
                               # `unread`; `:g` — чек на несколько заявок («Оплатить всё»), сумма сверена с их суммой
+                              # `diff:4250:7650:g` — чек 4250 ₽, суммарно заявлено 7650 ₽
 
     @property
     def receipt_amount(self) -> Optional[int]:
@@ -74,6 +75,13 @@ class PendingAction:
     @property
     def receipt_group(self) -> bool:
         return self.receipt_check.endswith(":g")
+
+    @property
+    def receipt_group_claimed(self) -> Optional[int]:
+        parts = self.receipt_check.split(":")
+        if len(parts) == 4 and parts[0] == "diff" and parts[-1] == "g" and parts[2].isdigit():
+            return int(parts[2])
+        return None  # в старых групповых сверках сохранялась только сумма чека
 
     @property
     def keys(self) -> list[str]:

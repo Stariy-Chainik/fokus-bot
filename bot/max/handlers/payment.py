@@ -13,6 +13,7 @@ from maxapi.types import MessageCallback, MessageCreated, InputMediaBuffer
 
 from config.settings import settings
 from bot.services.payment_watcher import start_payment_watch
+from bot.services import receipt_check
 from bot.services.parent_notifier import max_addr
 from bot.services.payment_methods import CASH, RECEIPT_UNKNOWN
 from bot.screens import cb
@@ -190,7 +191,7 @@ def _file_ref(msg) -> tuple[str, str]:
 
 
 async def _forward_receipt(tg_bot, user_repo, pending_repo, action, caption: str, rows, kind: str, blob: bytes,
-                           filename: str) -> None:
+                           filename: str, *, defer_check: bool = False) -> None:
     """Чек из MAX — администраторам в Telegram (фото или файл), а file_id первого сообщения — в заявку очереди:
     так кабинет показывает его картинкой, как чеки из Telegram и кабинета (30.10.2026: чек Игнатовой в «Ждут решения»
     был только пометкой «смотрите в чате бота»)."""
@@ -202,12 +203,14 @@ async def _forward_receipt(tg_bot, user_repo, pending_repo, action, caption: str
     if action is None or pending_repo is None or not file_id:
         return
     try:
-        await pending_repo.set_file(action.action_id, file_id, file_type)
+        if not await pending_repo.set_file(action.action_id, file_id, file_type):
+            return
     except Exception as exc:
         logger.warning("MAX: file_id чека не записан в заявку %s: %s", action.action_id, exc)
         return
-    from bot.services import receipt_check
-    receipt_check.schedule(action, file_id=file_id, file_type=file_type)   # сумма в чеке против заявки
+    action.file_id = file_id
+    if not defer_check:
+        receipt_check.schedule(action)
 
 
 @router.message_callback(F.callback.payload.startswith("cash_notify:"))
@@ -432,6 +435,7 @@ async def on_receipt_message(event: MessageCreated, context, max_uid, student_re
             await event.message.answer("Не удалось получить файл. Попробуйте ещё раз.")
             return
         sent = 0
+        actions = []
         for ym in periods:
             if await open_receipt(pending_repo, student_id, ym):
                 continue
@@ -446,8 +450,12 @@ async def on_receipt_message(event: MessageCreated, context, max_uid, student_re
                                         parent_addr=f"m{max_uid}", comment="чек пришёл в MAX")
             rows = admin_confirm_rows(student_id, ym, "", False, max_addr(max_uid), total, method,
                                       action_id=action.action_id if action else "")
-            await _forward_receipt(tg_bot, user_repo, pending_repo, action, caption, rows, kind, blob, filename)
+            await _forward_receipt(tg_bot, user_repo, pending_repo, action, caption, rows, kind, blob, filename,
+                                   defer_check=True)
+            if action is not None:
+                actions.append(action)
             sent += 1
+        receipt_check.schedule_group(actions)
         logger.info("MAX: чек за %d мес. — %s, заявок %d", len(periods), student_id, sent)
         screen = receipt_sent_screen if sent else receipt_duplicate_screen
         await send_screen(event.bot, max_uid, *screen(student_id, periods[0]))

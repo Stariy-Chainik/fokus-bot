@@ -71,7 +71,6 @@ def billing_routes(
     student_repo = dp["student_repo"]
     group_repo = dp["group_repo"]
     branch_repo = dp["branch_repo"]
-    lesson_repo = dp["lesson_repo"]
     student_group_repo = dp["student_group_repo"]
     teacher_group_repo = dp["teacher_group_repo"]
     payment_repo = dp["payment_repo"]
@@ -148,7 +147,6 @@ def billing_routes(
         if pay_rows is None:
             pay_rows = await payment_repo.get_by_student_and_period(sid, period)
         paid_map, linked = payment_ledger.paid_sums(pay_rows), payment_ledger.paid_lesson_ids(pay_rows)
-        lesson_group = {ls.lesson_id: ls.group_id or "" for ls in await lesson_repo.get_by_student_and_period(sid, period)}
         full = await _full_bill(teacher, sid)             # полный счёт (FULL_BILL_TEACHER_IDS / FULL_BILL_GROUPS)
         out: dict[str, tuple] = {}
         for key, agg in bills.items():
@@ -156,6 +154,7 @@ def billing_routes(
                 if full or key.split(":", 1)[-1] in own:
                     out[key] = (agg, None)
                 continue
+            lesson_group = {b.lesson_id: b.group_id or "" for b in agg.items}
             marks = [m for m in payment_ledger.lesson_marks(agg.items, paid_map.get(key, 0), linked.get(key, set()))
                      if full or lesson_group.get(m["lesson_id"], "") in own
                      or (not lesson_group.get(m["lesson_id"]) and key == teacher.teacher_id)]

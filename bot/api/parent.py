@@ -26,7 +26,7 @@ from bot.utils.attendees import student_duration
 from bot.utils.groups import lesson_group_title
 from bot.api.admin import auth_max_id, auth_tg_id, max_user_name
 from bot.utils.bill_format import payment_purpose
-from bot.services import activity, payment_ledger
+from bot.services import activity, payment_ledger, receipt_check
 from bot.api.homework import homework_title, short
 from bot.services.diary_service import place_icon
 from bot.services.kindergarten import clean_value, kindergarten_group_names
@@ -113,6 +113,23 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
     def _child(children, sid: str):
         return next((s for s in children if s.student_id == sid), None)
 
+    async def _open_payments() -> list:
+        pending_repo = _dp_get(dp, "pending_repo")
+        if pending_repo is not None:
+            try:
+                return [a for a in await pending_repo.get_open() if a.kind in (KIND_CASH, KIND_RECEIPT)]
+            except Exception as exc:
+                logger.warning("Кабинет родителя: очередь решений недоступна: %s", exc)
+        return []
+
+    def _pending_payment(action, addr) -> dict:
+        result = {"kind": action.kind, "amount": action.amount, "ym": action.period_month, "method": action.method}
+        if action.kind == KIND_RECEIPT and action.parent_addr == fmt_addr(addr) and action.receipt_match is False:
+            result.update(receiptAmount=action.receipt_amount, receiptGrouped=action.receipt_group)
+            if action.receipt_group_claimed is not None:
+                result["receiptClaimed"] = action.receipt_group_claimed
+        return result
+
     async def _totals(student, period: str) -> dict:
         # только посчитать: строку-остаток пересчитывает сама оплата (pay), а запись на каждом открытии сводки
         # стоила 0,3–0,5 с на начисление и лишние запросы к таблице
@@ -161,13 +178,7 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
         period = current_period()
         today = date.today().isoformat()
         # заявленные наличные и присланные чеки, которые администратор ещё не подтвердил
-        pending_repo = _dp_get(dp, "pending_repo")
-        open_actions: list = []
-        if pending_repo is not None:
-            try:
-                open_actions = [a for a in await pending_repo.get_open() if a.kind in (KIND_CASH, KIND_RECEIPT)]
-            except Exception as exc:                       # сводка важнее очереди
-                logger.warning("Кабинет родителя: очередь решений недоступна: %s", exc)
+        open_actions = await _open_payments()
         teachers = {t.teacher_id: t.name for t in await teacher_repo.get_all()}
         groups = {g.group_id: g.name for g in await group_repo.get_all(include_archived=True)}
         kids, rest_total = [], 0
@@ -204,8 +215,7 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
                 "thisMonth": next((m for m in months if m["ym"] == period), None),
                 "months": months,
                 "unpaid": [m for m in months if m["rest"]],              # закрытые месяцы первыми
-                "pending": [{"kind": a.kind, "amount": a.amount, "ym": a.period_month, "method": a.method}
-                            for a in open_actions if a.student_id == s.student_id],
+                "pending": [_pending_payment(a, addr) for a in open_actions if a.student_id == s.student_id],
                 "grades": grades,
                 "parents": len(s.parent_addrs),                            # «Кто привязан» — p.family
                 # группа в детском саду: родитель указывает сам (решение владельца 10.10.2026)
@@ -271,9 +281,11 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
                             for item in direct.lessons],
             })
         accrued, paid, rest = payment_ledger.ledger_totals(ledgers)
+        pending = [_pending_payment(a, addr) for a in await _open_payments()
+                   if a.student_id == student.student_id and a.period_month == period and a.kind == KIND_RECEIPT]
         return _json({
             "student": {"id": student.student_id, "name": student.name}, "period": period,
-            "rows": rows, "accrued": accrued, "paid": paid, "rest": rest,
+            "rows": rows, "accrued": accrued, "paid": paid, "rest": rest, "pending": pending,
         })
 
     # ── занятия и дневник ────────────────────────────────────────────────
@@ -609,6 +621,10 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
                               "periodLabel": period_label(online.period_month)}, status=409)
         admins = [u.tg_id for u in await user_repo.get_admins()]
 
+        periods = [x for x in str(form.get("periods") or "").split(",") if x and not _hidden(x)]
+        multiple = len(periods) >= 2
+        actions = []
+
         async def submit(period: str, amount: int) -> dict:
             """Один месяц: заявка в очередь и сообщения админам. {"error"} — отказ, иначе итог для родителя."""
             pending_repo = _dp_get(dp, "pending_repo")
@@ -637,7 +653,10 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
             except Exception as exc:
                 logger.warning("Кабинет родителя: чек не ушёл админу %s: %s", admins[0], exc)
             action = await queue_action(pending_repo, KIND_RECEIPT, student, period, amount=amount,
-                                        method=method, parent_addr=fmt_addr(addr), file_id=file_id, file_type=file_type)
+                                        method=method, parent_addr=fmt_addr(addr), file_id=file_id, file_type=file_type,
+                                        defer_receipt_check=multiple)
+            if multiple and action is not None:
+                actions.append(action)
             rows = admin_confirm_rows(student.student_id, period, "", False, addr, amount, method,
                                       action_id=action.action_id if action else "")
             markup = to_aiogram_markup(rows)
@@ -657,13 +676,13 @@ def register_parent_api(app: web.Application, dp, bot=None) -> None:
             logger.info("Кабинет родителя: чек %s ₽ — %s %s (%s), админов: %d", amount, student.student_id, period, method, sent)
             return {"ok": True, "amount": amount, "notified": sent}
 
-        periods = [x for x in str(form.get("periods") or "").split(",") if x and not _hidden(x)]
-        if len(periods) >= 2:
+        if multiple:
             results = []
             for ym in periods:
                 due, _ = await unpaid_for(student, ym, payment_service)
                 if due > 0:
                     results.append(await submit(ym, due))
+            receipt_check.schedule_group(actions)
             if not results:
                 return _json({"error": "nothing_to_pay"}, status=409)
             if any("error" in r for r in results):

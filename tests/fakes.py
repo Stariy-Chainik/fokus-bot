@@ -22,6 +22,7 @@ from bot.models import (
     TrainingEntry, AthleteTask,
 )
 from bot.models.enums import GroupBillingMode, LessonType, PaymentStatus, StudentGroupTier
+from bot.repositories.lesson_repo import ensure_group_lesson_is_new
 from bot.repositories.teacher_bonus_repo import TeacherBonus
 from bot.utils.attendees import attendee_ids
 
@@ -252,14 +253,16 @@ class LessonRepoFake:
     async def get_existing_ids(self):
         return [x.lesson_id for x in self.items]
 
-    async def add_new(self, lesson):
+    async def add_new(self, lesson, *, allow_group_repeat=False):
         """Как LessonRepository.add_new: свежий номер и запись."""
         from bot.utils import generate_lesson_id
         if lesson.lesson_id:
             existing = await self.get_by_id(lesson.lesson_id)
             if existing is not None:
                 return existing
-        else:
+        if not allow_group_repeat:
+            ensure_group_lesson_is_new(lesson, self.items)
+        if not lesson.lesson_id:
             lesson.lesson_id = generate_lesson_id(await self.get_existing_ids())
         return await self.add(lesson)
 

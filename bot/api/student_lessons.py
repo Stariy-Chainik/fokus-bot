@@ -11,6 +11,7 @@ from typing import Callable
 from bot.utils.attendees import student_duration
 from bot.utils.groups import lesson_group_title
 from bot.models.enums import LessonType
+from config.settings import settings
 
 
 async def month_lessons(dp, sid: str, period: str, keep: Callable | None = None, money: bool = True) -> dict:
@@ -28,6 +29,7 @@ async def month_lessons(dp, sid: str, period: str, keep: Callable | None = None,
                 and not ls.attendees and any(g in my_groups for g in ls.group_ids)):   # объединённое — обеим группам
             rows.append((ls, None, False))
     direct = {x.lesson_id: x for row in await payment_service.direct_pay_rows(sid, period) for x in row.lessons}
+    direct_teachers = settings.direct_pay_teacher_id_set
     out = []
     for ls, mark, attended in sorted(rows, key=lambda r: (r[0].date, r[0].recorded_at or "")):
         if keep is not None and not keep(ls):
@@ -39,7 +41,8 @@ async def month_lessons(dp, sid: str, period: str, keep: Callable | None = None,
             "group": lesson_group_title(ls, groups), "mode": g.billing_mode.value if g else "",
             "amount": (mark.amount if mark else 0) if money else 0,
             # null — школа не отслеживает расчёт ученика с педагогом, это не долг/неоплаченный урок.
-            "paid": (None if ls.lesson_id in direct else bool(mark and mark.paid)) if money else False,
+            "paid": (None if ls.type == LessonType.INDIVIDUAL and ls.teacher_id in direct_teachers
+                     else bool(mark and mark.paid)) if money else False,
             "direct": direct[ls.lesson_id].amount if money and ls.lesson_id in direct else None,
             "attended": attended,                                    # False — группа без отметки посещения
         })

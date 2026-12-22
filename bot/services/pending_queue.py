@@ -45,7 +45,7 @@ async def queue_action(
     pending_repo, kind: str, student=None, period_month: str = "", *,
     amount: int = 0, method: str = "", parent_addr: str = "",
     student_id: str = "", student_name: str = "", file_id: str = "", file_type: str = "",
-    comment: str = "", teacher_keys: list | None = None, held_by: str = "",
+    comment: str = "", teacher_keys: list | None = None, held_by: str = "", defer_receipt_check: bool = False,
 ):
     """Поставить решение в очередь. Ошибка листа не прерывает сценарий — только лог.
 
@@ -67,7 +67,8 @@ async def queue_action(
         await activity.record(activity.QUEUE, f"Заявка от родителя ({kind}): {sid} · {period_month}"
                               + (f" · {format_money(amount)} · {method}" if amount else ""), ref=action.action_id)
         payment_events.request_created(action)       # копия с кнопками педагогу, который решает сам
-        receipt_check.schedule(action)               # сумма в чеке против заявки — сообщение только при расхождении
+        if not defer_receipt_check:
+            receipt_check.schedule(action)
         return action
     except Exception as exc:                      # очередь — вспомогательная, платёж важнее
         logger.error("Очередь решений: не записали %s для %s: %s", kind, sid, exc)

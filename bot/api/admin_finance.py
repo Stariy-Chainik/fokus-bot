@@ -322,7 +322,7 @@ def register_finance_routes(app: web.Application, dp, guard, prefix: str, bot=No
             month = cache.get(sid)
             if month is None:
                 month = cache[sid] = await payment_service.student_lesson_marks(sid, period)
-            n = sum(1 for ls in month.lessons
+            n = sum(1 for ls in month.billing_lessons
                     if ls.teacher_id == tid and month.mark(ls.lesson_id).amount > 0 and not month.mark(ls.lesson_id).paid)
             if n:
                 out[sid] = n

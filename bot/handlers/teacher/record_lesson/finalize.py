@@ -8,6 +8,7 @@ from typing import cast
 
 from bot.models import User
 from bot.models.enums import LessonType
+from bot.repositories.lesson_repo import SameDayGroupError
 from bot.repositories import (
     TeacherRepository, StudentRepository,
     GroupRepository,
@@ -251,6 +252,13 @@ async def _finalize(
             f"В этот день уже есть индивидуальное занятие с {', '.join(exc.names)}.\n"
             "Второе занятие в тот же день записывается в кабинете — там бот попросит подтверждение.",
             reply_markup=_menu_kb(user, data))
+    except SameDayGroupError:
+        await _reset_for_next_lesson(state, lesson_date, data)
+        await callback.message.edit_text(
+            "Такое групповое занятие уже записано. Если группа занималась дважды, отметьте второе занятие "
+            "в кабинете и подтвердите сохранение.",
+            reply_markup=after_save_kb,
+        )
     except ValueError as exc:
         await state.clear()
         await callback.message.edit_text(f"Ошибка: {exc}", reply_markup=_menu_kb(user, data))

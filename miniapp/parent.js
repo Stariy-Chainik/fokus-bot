@@ -18,6 +18,11 @@ ACT.pKid = ({ v, screen, extra }) => { state.ui.kid = v; state.stack.pop(); go(s
    подтверждения, новые оценки) → занятия (месяц и сегодня) → месяц по ребёнку. */
 const firstName = n => plainName(n).split(' ')[1] || plainName(n);   // «Иванов Иван» → «Иван»
 const pHours = m => `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`;
+const receiptMismatchSummary = a => {
+  if (!a.receiptGrouped) return `В чеке ${fmt(a.receiptAmount)} · в заявке ${fmt(a.amount)}`;
+  const claimed = a.receiptClaimed != null ? `в заявках за несколько месяцев ${fmt(a.receiptClaimed)}` : `в заявке за этот месяц ${fmt(a.amount)}`;
+  return `В чеке за несколько месяцев ${fmt(a.receiptAmount)} · ${claimed}`;
+};
 SCREENS['p.home'] = async () => {
   const h = await api('/home');
   const unpaidCount = h.children.reduce((n, c) => n + c.unpaid.length, 0);
@@ -34,11 +39,16 @@ SCREENS['p.home'] = async () => {
       s: m.paid ? `оплачено ${fmt(m.paid)}, к доплате ${fmt(m.rest)}` : `начислено ${fmt(m.accrued)}`,
       r: `<b class="bad">${fmt(m.rest)}</b>`, act: 'pOpen', p: { id: c.id, screen: 'p.bill', p: { ym: m.ym } },
     })));
-    c.pending.forEach(a => attention.push(cell({
-      lead: '⏳', plain: true, t: `Ждёт подтверждения школы${who(c)}`,
-      s: `${a.kind === 'cash' ? 'наличные' : 'чек'} · ${fmt(a.amount)}${a.ym ? ` за ${mon(a.ym).toLowerCase()}` : ''}`,
-      r: pill('на проверке', 'warn'),
-    })));
+    c.pending.forEach(a => {
+      const mismatch = a.receiptAmount != null;
+      attention.push(cell({
+        lead: mismatch ? '⚠️' : '⏳', plain: true, cls: mismatch ? 'wrap' : '',
+        t: `${mismatch ? 'Сумма в чеке отличается' : 'Ждёт подтверждения школы'}${who(c)}`,
+        s: mismatch ? `${mon(a.ym)} · ${receiptMismatchSummary(a)}`
+          : `${a.kind === 'cash' ? 'наличные' : 'чек'} · ${fmt(a.amount)}${a.ym ? ` за ${mon(a.ym).toLowerCase()}` : ''}`,
+        r: pill('на проверке', 'warn'),
+      }));
+    });
     if (c.kindergarten && !c.kgroup) attention.push(cell({
       lead: '🏫', plain: true, t: `Укажите группу в детском саду${who(c)}`,
       s: 'номер или название — педагог забирает детей по группам', act: 'pKgAsk', p: { id: c.id, name: c.name, value: '' },
@@ -219,6 +229,7 @@ const bsum = (rows, sel) => rows.reduce((total, r) => {
 
 SCREENS['p.bill'] = async ({ ym }) => {
   const b = await api(`/bill/${kid()}/${ym}`);
+  const mismatches = (b.pending || []).filter(a => a.receiptAmount != null);
   const { sel } = bsel(kid(), ym, b.rows);
   state.ui.bsel.rows = b.rows;                       // действиям выбора нужен состав позиций
   const total = bsum(b.rows, sel);
@@ -273,6 +284,9 @@ SCREENS['p.bill'] = async ({ ym }) => {
     <div class="card pad"><div style="font-weight:800;font-size:16px">${esc(b.student.name)}</div>
       <div class="hint">начислено ${fmt(b.accrued)}${b.paid ? ` · оплачено ${fmt(b.paid)}` : ''}</div>
       ${lessonsAll.length ? `<div class="hint">${plural(lessonsAll.length, ['занятие оплачивается', 'занятия оплачиваются', 'занятий оплачиваются'])} поштучно: ${nGroup} в группах, ${lessonsAll.length - nGroup} индивидуальных</div>` : ''}</div>
+    ${mismatches.map(a => `<div class="card pad" style="border-color:var(--warn)">
+      <div style="font-weight:700">⚠️ Сумма в чеке отличается</div><div>${receiptMismatchSummary(a)}</div>
+      <div class="hint">Оплата ждёт подтверждения школы.</div></div>`).join('')}
     ${b.rows.length ? `${parts.map(section).join('')}
       <div class="card" style="margin-top:10px"><div class="total"><span>К оплате</span><span class="big ${total ? 'bad' : 'ok'}">${b.rest ? fmt(total) : '✓ оплачено'}</span></div></div>`
       : empty('За этот месяц начислений нет')}

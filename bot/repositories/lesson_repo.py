@@ -1,8 +1,37 @@
 from typing import Optional
+
+from gspread.exceptions import APIError
+
 from bot.models import Lesson
 from bot.models.enums import LessonType
 from bot.utils import attendee_ids
-from .base import BaseRepository
+from bot.utils.attendees import parse_attendees
+from .base import BaseRepository, _RETRY_NETWORK_ERRORS
+
+
+class SameDayGroupError(ValueError):
+    def __init__(self) -> None:
+        super().__init__("Такое групповое занятие уже записано на эту дату. Записать ещё одно?")
+
+
+def _group_session_key(lesson: Lesson) -> tuple:
+    attendees = parse_attendees(lesson.attendees, default_duration=lesson.duration_min)
+    return (
+        lesson.teacher_id,
+        lesson.date,
+        frozenset(lesson.group_ids),
+        lesson.duration_min,
+        frozenset(attendees),
+    )
+
+
+def ensure_group_lesson_is_new(lesson: Lesson, existing: list[Lesson]) -> None:
+    if lesson.type != LessonType.GROUP or not lesson.group_id:
+        return
+    key = _group_session_key(lesson)
+    if any(row.type == LessonType.GROUP and row.teacher_id == lesson.teacher_id
+           and row.date == lesson.date and _group_session_key(row) == key for row in existing):
+        raise SameDayGroupError()
 
 
 def _row_to_lesson(row: dict) -> Lesson:
@@ -80,22 +109,38 @@ class LessonRepository(BaseRepository):
                 return True
         return False
 
-    async def add_new(self, lesson: Lesson) -> Lesson:
-        """Записать занятие со свежим номером. Номер выдаётся под замком листа: два одинаковых запроса
-        «Сохранить» с разницей в секунду (двойное касание на iPhone, 10.10.2026) читали один максимум
-        и оба записали LES-002440 — у пары занятие задвоилось под одним номером."""
+    async def add_new(self, lesson: Lesson, *, allow_group_repeat: bool = False) -> Lesson:
+        """Проверить повтор, выдать номер и сохранить занятие под одним замком листа."""
         from bot.utils import generate_lesson_id
         async with self._sheet_lock():
+            lessons = await self.get_all()
             if lesson.lesson_id:
-                existing = await self.get_by_id(lesson.lesson_id)
+                existing = next((row for row in lessons if row.lesson_id == lesson.lesson_id), None)
                 if existing is not None:
                     return existing
+            if not allow_group_repeat:
+                ensure_group_lesson_is_new(lesson, lessons)
+            if not lesson.lesson_id:
+                lesson.lesson_id = generate_lesson_id([row.lesson_id for row in lessons])
+            if lesson.type == LessonType.GROUP and not lesson.lesson_id.startswith("LES-SCH-"):
+                await self._append_group_lesson(lesson)
             else:
-                lesson.lesson_id = generate_lesson_id(await self.get_existing_ids())
-            await self.add(lesson)
+                await self.add(lesson)
         return lesson
 
-    async def add(self, lesson: Lesson) -> Lesson:
+    async def _append_group_lesson(self, lesson: Lesson) -> None:
+        # При потере ответа запись могла пройти. Сверяем ID с листом до следующей попытки.
+        try:
+            await self.add(lesson, retry=False)
+        except (APIError, *_RETRY_NETWORK_ERRORS) as exc:
+            if isinstance(exc, APIError) and exc.response.status_code < 500:
+                raise
+            self._invalidate_cache()
+            await self.refresh()
+            if await self.get_by_id(lesson.lesson_id) is None:
+                raise
+
+    async def add(self, lesson: Lesson, *, retry: bool = True) -> Lesson:
         values = [
             lesson.lesson_id,
             lesson.teacher_id,
@@ -118,11 +163,8 @@ class LessonRepository(BaseRepository):
             lesson.student_4_name or "",
             lesson.merged_groups or "",
         ]
-        if lesson.lesson_id.startswith("LES-SCH-"):
-            # После сетевого сбоя сначала сверяем постоянный ID в журнале, а не повторяем append вслепую.
-            await self._append_row(values, retry=False)
-        else:
-            await self._append_row(values)
+        # Черновики расписания сверяют постоянный ID после сбоя самостоятельно.
+        await self._append_row(values, retry=retry and not lesson.lesson_id.startswith("LES-SCH-"))
         return lesson
 
     async def delete(self, lesson_id: str) -> bool:

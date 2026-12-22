@@ -174,7 +174,7 @@ async def cb_profit_detail(
             f"  {format_money(row.income)} − {format_money(row.salary)} = <b>{format_money(row.profit)}</b>"
         )
 
-    if detail.income == 0:
+    if not detail.lessons:
         lines.append("Нет тарифицируемых занятий.")
     else:
         lines += [

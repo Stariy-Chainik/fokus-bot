@@ -195,3 +195,33 @@ def test_kletsova_polina_rent_and_shares_by_lesson_composition(monkeypatch):
     assert amounts(other) == ([3200, 1750], 1600)
     elsewhere = replace(other, teacher_id="TCH-0001")
     assert [r.amount for r in build_billing_rows(elsewhere, _teacher(rate_for_student=2000))] == [1600, 2000]
+
+
+@pytest.mark.parametrize("teacher_id, base, start, previous_day, expected", [
+    ("TCH-0001", 1250, "2026-12-14", "2026-12-13", [(1250, 1600), (1667, 2133), (2500, 3200)]),
+    ("TCH-0002", 1000, "2026-12-01", "2026-11-30", [(1000, 1600), (1333, 2133), (2000, 3200)]),
+    ("TCH-0007", 1300, "2026-12-14", "2026-12-13", [(1300, 1600), (1733, 2133), (2600, 3200)]),
+])
+def test_anton_polina_pair_new_tariff_keeps_history_and_solo(monkeypatch, teacher_id, base, start, previous_day, expected):
+    anton, polina = "STU-0030", "STU-0332"
+    rent = ":800" if teacher_id == "TCH-0002" else ""
+    monkeypatch.setattr(settings, "pair_lesson_prices", f"{teacher_id}:{anton}:{base}:{polina}:1600:2026-11-09{rent}")
+    monkeypatch.setattr(settings, "student_lesson_prices", f"{teacher_id}:{polina}:1600:2026-11-09")
+    monkeypatch.setattr(settings, "direct_pay_teacher_ids", "TCH-0002")
+    lesson = _lesson(date=start, teacher_id=teacher_id, student_1_id=polina, student_2_id=anton)
+    teacher = replace(_teacher(), teacher_id=teacher_id)
+
+    for minutes, (anton_amount, polina_amount) in zip((45, 60, 90), expected, strict=True):
+        pair = replace(lesson, duration_min=minutes)
+        rows = build_billing_rows(pair, teacher, include_direct=True)
+        assert {r.student_id: r.amount for r in rows} == {anton: anton_amount, polina: polina_amount}
+        expected_rent = 1600 if minutes == 90 else 800
+        assert lesson_rent(pair) == (expected_rent if rent else 0)
+        if rent:
+            assert build_billing_rows(pair, teacher) == []
+
+    previous = replace(lesson, date=previous_day, duration_min=90)
+    assert [r.amount for r in build_billing_rows(previous, teacher, include_direct=True)] == [1600, base]
+    assert lesson_rent(previous) == (800 if rent else 0)
+    solo = replace(lesson, student_2_id=None, duration_min=60)
+    assert [r.amount for r in build_billing_rows(solo, teacher, include_direct=True)] == [4267]

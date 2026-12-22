@@ -76,7 +76,7 @@ class LessonService:
         if date.fromisoformat(lesson_date) > date.today():
             raise ValueError(f"Дата {lesson_date} в будущем — запрещено")
 
-        # Гард дублей — только «соло против соло»: пара/микрогруппа и соло с тем же
+        # Здесь гард «соло против соло»: пара/микрогруппа и соло с тем же
         # учеником в один день допустимы в любом порядке. Второе соло в день — после подтверждения.
         participants = [sid for sid in (student_1_id, student_2_id, student_3_id, student_4_id) if sid]
         if lesson_type == LessonType.INDIVIDUAL and len(participants) == 1 and not allow_same_day:
@@ -110,7 +110,12 @@ class LessonService:
             merged_groups="|".join(merged_groups or []),
         )
 
-        lesson = await self._lesson_repo.add_new(lesson)
+        if lesson_type == LessonType.GROUP:
+            stored = await self._lesson_repo.add_new(lesson, allow_group_repeat=allow_same_day)
+        else:
+            stored = await self._lesson_repo.add_new(lesson)
+        if stored is not lesson:
+            return stored
         lesson_id = lesson.lesson_id
         logger.info("Создано занятие %s teacher=%s date=%s",
                     lesson_id, teacher.teacher_id, lesson_date)

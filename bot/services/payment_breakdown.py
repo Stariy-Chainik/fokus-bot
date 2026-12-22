@@ -76,7 +76,7 @@ async def month_breakdown(dp, period: str) -> dict:
 
     for sid, keys in lesson_keys.items():
         month = await payment_service.student_lesson_marks(sid, period)
-        chrono = sorted(month.lessons, key=lambda x: (x.date, x.lesson_id))
+        chrono = sorted(month.billing_lessons, key=lambda x: (x.date, x.lesson_id))
         for tid, (accrued, paid) in keys.items():
             items = [(ls, month.mark(ls.lesson_id)) for ls in chrono if ls.teacher_id == tid]
             items = [(ls, m) for ls, m in items if m.amount > 0]

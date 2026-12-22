@@ -27,7 +27,7 @@ from bot.api.schedule_record import draft_day
 from bot.models import TeacherPeriodSubmission
 from bot.models.enums import GroupBillingMode, LessonType
 from bot.services import LessonService
-from bot.services.billing_service import build_billing_rows
+from bot.services.billing_service import build_billing_rows, individual_payer, is_individual_charge, rows_for_payers
 from bot.services.payment_service import SUBSCRIPTION_KEY_PREFIX
 from bot.services import hall_rent, schedule_pilot
 from bot.services.profit_service import lesson_rent
@@ -84,7 +84,7 @@ def _direct_summary(lessons: list, teacher, student_names: dict) -> dict | None:
     direct = [ls for ls in lessons if is_direct(ls, teacher)]
     by_student: dict[str, dict] = {}
     for ls in direct:
-        for row in build_billing_rows(ls, teacher, include_direct=True):
+        for row in rows_for_payers(build_billing_rows(ls, teacher, include_direct=True)):
             item = by_student.setdefault(
                 row.student_id,
                 {"id": row.student_id, "name": student_names.get(row.student_id, row.student_id),
@@ -229,9 +229,10 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
             if sid not in students:
                 out.append(None)
                 continue
-            mkey = ("marks", sid, period)
+            payer_id = individual_payer(sid, period) if is_individual_charge(ls) else sid
+            mkey = ("marks", payer_id, period)
             if mkey not in cache:
-                cache[mkey] = await payment_service.student_lesson_marks(sid, period)
+                cache[mkey] = await payment_service.student_lesson_marks(payer_id, period)
             mark = cache[mkey].mark(ls.lesson_id)
             if mark.amount > 0:
                 out.append("paid" if mark.paid else "unpaid")
@@ -446,9 +447,9 @@ def register_teacher_api(app: web.Application, dp, bot=None) -> None:
         else:
             ids = [i for i in (ls.student_1_id, ls.student_2_id, ls.student_3_id, ls.student_4_id) if i]
             slots = [n for n in (ls.student_1_name, ls.student_2_name, ls.student_3_name, ls.student_4_name) if n]
-            # У прямой оплаты показываем долю каждого ученика — её платят педагогу лично.
+            # В составе остаются участники, сумма прямой оплаты указана у плательщика.
             shares = ({row.student_id: row.amount
-                       for row in build_billing_rows(ls, teacher, include_direct=True)}
+                       for row in rows_for_payers(build_billing_rows(ls, teacher, include_direct=True))}
                       if is_direct(ls, teacher) else {})
             attendees = [{"studentId": i, "name": names.get(i, n), "durationMin": ls.duration_min,
                           "amount": shares.get(i) if shares else None}

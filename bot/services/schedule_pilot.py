@@ -51,6 +51,11 @@ _NICKNAMES = {
     "екатерина": ("катя",), "николай": ("коля",), "софия": ("соня",), "софья": ("соня",),
     "ирина": ("ира",), "александр": ("саша",), "александра": ("саша",), "эмилия": ("эмили",),
 }
+_SCHEDULE_STUDENT_ALIASES = {
+    ("миша", "из", "лата"): "STU-0020",
+    ("миша", "и", "злата"): "STU-0020",
+    ("миша", "злата"): "STU-0020",
+}
 
 
 def moscow_today() -> date:
@@ -373,6 +378,9 @@ class StudentNames:
 
     def match(self, text: str) -> tuple[str, ...]:
         words = self.words(text)
+        student_id = _SCHEDULE_STUDENT_ALIASES.get(words)
+        if student_id is not None:
+            return (student_id,) if student_id in self.students else ()
         solo = {(sid,) for sid in self.aliases.get(words, ())}
         pairs: set[tuple[str, ...]] = set()
         if "и" in words:

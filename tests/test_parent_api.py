@@ -108,6 +108,30 @@ def test_home_attention_lessons_and_month_blocks(api):
     assert all(x["teacher"] == "Река Станислав" and x["durationMin"] in (45, 60) for x in lessons["today"])
 
 
+@pytest.mark.parametrize("check, fields", [
+    ("diff:4000", {"receiptAmount": 4000, "receiptGrouped": False}),
+    ("diff:4800:7800:g", {"receiptAmount": 4800, "receiptGrouped": True, "receiptClaimed": 7800}),
+])
+def test_parent_sees_own_receipt_mismatch_before_confirmation(api, check, fields):
+    from tests.test_admin_inbox_api import PendingRepoFake
+
+    app, dp = api
+    other_parent = PARENT_TG + 101
+    dp["student_repo"].items[0].parent_tg_ids.append(other_parent)
+    repo = dp["pending_repo"] = PendingRepoFake()
+    action = asyncio.run(repo.add("receipt", "STU-0001", "Иванов Иван", YM, 4800, "bank", str(PARENT_TG)))
+    asyncio.run(repo.set_receipt_check(action.action_id, check))
+
+    for path in ("/api/parent/home", f"/api/parent/bill/STU-0001/{YM}"):
+        status, data = _call(app, "GET", path)
+        assert status == 200
+        pending = data.get("children", [data])[0]["pending"]
+        assert pending == [{"kind": "receipt", "amount": 4800, "ym": YM, "method": "bank", **fields}]
+        status, data = _call(app, "GET", path, tg_id=other_parent)
+        assert status == 200
+        assert "receiptAmount" not in data.get("children", [data])[0]["pending"][0]
+
+
 def test_paid_lessons_are_marked(api):
     app, dp = api
     dp["payment_repo"].rows.append(mk_payment("PAY-1", "STU-0001", YM, "TCH-0001", 2000, status=PaymentStatus.PAID))
@@ -319,6 +343,7 @@ def test_receipt_upload_from_the_cabinet(api, monkeypatch):
     from types import SimpleNamespace
     from tests.test_admin_inbox_api import PendingRepoFake
     import aiohttp
+    from bot.services import receipt_check
     app, dp = api
     dp["pending_repo"] = PendingRepoFake()
     monkeypatch.setattr(settings, "payment_bank_details", "Банк")
@@ -336,7 +361,7 @@ def test_receipt_upload_from_the_cabinet(api, monkeypatch):
 
     bot = Bot()
 
-    async def run():
+    async def run(periods=""):
         app_ = web.Application(client_max_size=20 * 1024 ** 2)
         register_parent_api(app_, dp, bot)
         client = TestClient(TestServer(app_))
@@ -346,6 +371,8 @@ def test_receipt_upload_from_the_cabinet(api, monkeypatch):
             for name, value in (("studentId", "STU-0001"), ("ym", YM), ("method", "bank")):
                 form.add_field(name, value)
             form.add_field("amount", "4800")
+            if periods:
+                form.add_field("periods", periods)
             form.add_field("file", b"\x89PNG fake", filename="receipt.png", content_type="image/png")
             resp = await client.post("/api/parent/receipt", data=form,
                                      headers={"Authorization": f"tma {make_init_data(user_id=PARENT_TG)}"})
@@ -374,6 +401,16 @@ def test_receipt_upload_from_the_cabinet(api, monkeypatch):
     assert chat == ADMIN_TG and "Чек об оплате" in caption and "Иванов Иван" in caption and first_markup is None
     callbacks = [b.callback_data for row in bot.markups[0][2].inline_keyboard for b in row]
     assert any(c.startswith(f"pact:{a.action_id}:4800:") for c in callbacks)   # кнопки — по номеру решения
+
+    prev = _with_previous_month_lesson(dp, monkeypatch)
+    dp["pending_repo"].items.clear()
+    scheduled = []
+    monkeypatch.setattr(receipt_check, "schedule", lambda action: pytest.fail("premature receipt check"))
+    monkeypatch.setattr(receipt_check, "schedule_group", scheduled.extend)
+    status, result = asyncio.run(run(f"{prev},{YM}"))
+    assert status == 200 and result["months"] == 2
+    assert scheduled == dp["pending_repo"].items
+    assert [a.period_month for a in scheduled] == [prev, YM]
 
 
 def _with_previous_month_lesson(dp, monkeypatch):

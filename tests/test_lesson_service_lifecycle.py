@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from bot.models.enums import GroupBillingMode, LessonType
+from bot.repositories.lesson_repo import SameDayGroupError
 from bot.services import LessonService
 from config.settings import settings
 from tests.fakes import ByIdRepo, LessonRepoFake, SubmissionRepoFake, mk_group, mk_lesson, mk_submission, mk_teacher, run
@@ -32,10 +33,14 @@ def test_create_respects_period_lock_unless_bypassed(monkeypatch):
     assert svc._lesson_repo.items == [lesson]
 
 
-def test_create_group_lesson_not_deduplicated_and_ids_sequential():
+def test_second_identical_group_lesson_requires_confirmation_and_keeps_sequential_ids():
     svc, t = _svc()
-    first = run(svc.create(t, LessonType.GROUP, "2026-09-01", 60, attendees="STU-1:60:850", group_id="GRP-1"))
-    second = run(svc.create(t, LessonType.GROUP, "2026-09-01", 60, attendees="STU-1:60:850", group_id="GRP-1"))
+    args = (t, LessonType.GROUP, "2026-09-01", 60)
+    group = {"attendees": "STU-1:60:850", "group_id": "GRP-1"}
+    first = run(svc.create(*args, **group))
+    with pytest.raises(SameDayGroupError):
+        run(svc.create(*args, **group, bypass_period_lock=True))
+    second = run(svc.create(*args, **group, allow_same_day=True))
     assert (first.lesson_id, second.lesson_id) == ("LES-000001", "LES-000002")
 
 

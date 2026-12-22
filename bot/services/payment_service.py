@@ -13,7 +13,7 @@ from bot.utils.dates import current_period, last_periods
 from bot.repositories import (
     PaymentRepository, LessonRepository, TeacherRepository,
 )
-from .billing_service import build_billing_rows, discounted, round_month
+from .billing_service import build_billing_rows, discounted, is_individual_charge, round_month, rows_for_payers
 from .payment_ledger import (
     BillAggregate, StudentMonthLessons, TeacherLedger, direct_pay_rows, lesson_marks,
     mark_student_lessons, paid_lesson_ids,
@@ -460,6 +460,20 @@ class PaymentService:
             )
         return result
 
+    async def _sponsored_lessons(self, payer_id: str, period: str, attended: list) -> list:
+        """Уроки, на которых плательщика не было, но за которые он платит."""
+        from config.settings import settings
+        seen = {ls.lesson_id for ls in attended}
+        extra = []
+        for sid, rule in settings.individual_lesson_payers.items():
+            if rule.payer_id != payer_id or period < rule.since:
+                continue
+            for ls in await self._lesson_repo.get_by_student_and_period(sid, period):
+                if ls.lesson_id not in seen and is_individual_charge(ls):
+                    seen.add(ls.lesson_id)
+                    extra.append(ls)
+        return extra
+
     async def compute_bills_for_student_period(
         self, student_id: str, period_month: str,
     ) -> dict[str, BillAggregate]:
@@ -471,7 +485,7 @@ class PaymentService:
         teachers_cache: dict[str, Teacher] = {}
         result: dict[str, BillAggregate] = {}
         rows = []
-        for ls in lessons:
+        for ls in lessons + await self._sponsored_lessons(student_id, period_month, lessons):
             teacher = teachers_cache.get(ls.teacher_id)
             if teacher is None:
                 teacher = await self._teacher_repo.get_by_id(ls.teacher_id)
@@ -479,8 +493,10 @@ class PaymentService:
                     logger.warning("Педагог %s не найден для занятия %s", ls.teacher_id, ls.lesson_id)
                     continue
                 teachers_cache[ls.teacher_id] = teacher
-            rows += [b for b in build_billing_rows(ls, teacher) if b.student_id == student_id]
-        for b in round_month(rows):
+            rows.extend(build_billing_rows(ls, teacher))
+        for b in rows_for_payers(round_month(rows)):
+            if b.student_id != student_id:
+                continue
             agg = result.setdefault(b.teacher_id, BillAggregate(name=b.teacher_name))
             agg.total += b.amount
             agg.items.append(b)
@@ -568,7 +584,8 @@ class PaymentService:
         lessons = await self._lesson_repo.get_by_student_and_period(student_id, period_month)
         teachers = {t.teacher_id: t for t in await self._teacher_repo.get_all()}
         rows = await self._payment_repo.get_by_student_and_period(student_id, period_month)
-        return mark_student_lessons(student_id, lessons, teachers, rows)
+        sponsored = await self._sponsored_lessons(student_id, period_month, lessons)
+        return mark_student_lessons(student_id, lessons, teachers, rows, sponsored)
 
     async def direct_pay_rows(self, student_id: str, period_month: str) -> list:
         """Занятия педагогов с прямой оплатой за месяц (DIRECT_PAY_TEACHER_IDS).
@@ -578,7 +595,8 @@ class PaymentService:
         """
         lessons = await self._lesson_repo.get_by_student_and_period(student_id, period_month)
         teachers = {t.teacher_id: t for t in await self._teacher_repo.get_all()}
-        return direct_pay_rows(student_id, lessons, teachers)
+        sponsored = await self._sponsored_lessons(student_id, period_month, lessons)
+        return direct_pay_rows(student_id, lessons + sponsored, teachers)
 
     async def teacher_lesson_marks(
         self, student, period_month: str, teacher_id: str,
@@ -717,8 +735,7 @@ class PaymentService:
         try:
             student = Student(student_id=student_id, name=student_name)
             ledgers = await self.ledger_for(student, period_month, sync=False)
-            recorded = {ls.lesson_id: ls.recorded_at
-                        for ls in await self._lesson_repo.get_by_student_and_period(student_id, period_month)}
+            recorded = {b.lesson_id: b.created_at for ledger in ledgers.values() for b in ledger.items}
             pinned = 0
             for ledger in ledgers.values():
                 if ledger.subscription or not ledger.items:
@@ -829,7 +846,7 @@ class PaymentService:
             if tid not in _missing_teachers_warned:
                 _missing_teachers_warned.add(tid)
                 logger.warning("compute_ledger_map: педагог %s удалён, его занятия (%d) в начисления не идут", tid, n)
-        for b in round_month(all_rows):
+        for b in rows_for_payers(round_month(all_rows)):
             key = (b.student_id, b.teacher_id, b.period_month)
             accrued[key] = accrued.get(key, 0) + b.amount
 

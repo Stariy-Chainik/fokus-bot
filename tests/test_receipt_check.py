@@ -15,6 +15,7 @@ import pytest
 
 from bot.repositories.pending_action_repo import KIND_RECEIPT, OPEN
 from bot.services import receipt_check as rc
+from bot.services.parent_notifier import ParentNotifier
 from bot.services.payment_methods import callback_code
 from config.settings import settings
 from tests.test_admin_inbox_api import PendingRepoFake
@@ -53,6 +54,12 @@ def env(monkeypatch):
     for store in (rc._deps, rc._locks, rc._tasks, rc._scheduled):
         store.clear()
     repo, bot = PendingRepoFake(), _Bot()
+    max_sent: list = []
+
+    async def send_max(**kwargs):
+        max_sent.append((kwargs["user_id"], kwargs["text"]))
+
+    monkeypatch.setattr(ParentNotifier, "default", ParentNotifier(bot, SimpleNamespace(send_message=send_max)))
     rc.setup(bot, repo, _Users())
     calls: list = []
 
@@ -62,12 +69,12 @@ def env(monkeypatch):
             return rc.ReceiptInfo(amount, date) if amount is not None else None
         monkeypatch.setattr(rc, "_recognizer", _r)
 
-    yield SimpleNamespace(repo=repo, bot=bot, recog=recog, calls=calls)
+    yield SimpleNamespace(repo=repo, bot=bot, max_sent=max_sent, recog=recog, calls=calls)
     rc._deps.clear()
 
 
-async def _add(repo, period: str, amount: int, file_id: str = "file-1"):
-    return await repo.add(KIND_RECEIPT, *STUDENT, period, amount, "receipt_unknown", "m43485310", file_id, "photo")
+async def _add(repo, period: str, amount: int, file_id: str = "file-1", parent_addr: str = "m43485310"):
+    return await repo.add(KIND_RECEIPT, *STUDENT, period, amount, "receipt_unknown", parent_addr, file_id, "photo")
 
 
 async def _settle():
@@ -79,11 +86,12 @@ def _buttons(markup) -> list[str]:
     return [b.callback_data for row in markup.inline_keyboard for b in row]
 
 
-def test_mismatch_alerts_admins_with_receipt_amount_button(env):
+@pytest.mark.parametrize("parent_addr", ["43485310", "m43485310"])
+def test_mismatch_alerts_parent_and_admins(env, parent_addr):
     env.recog(4250)
 
     async def main():
-        a = await _add(env.repo, "2026-10", 7650)
+        a = await _add(env.repo, "2026-10", 7650, parent_addr=parent_addr)
         rc.schedule(a, delay=0)
         await _settle()
         return a
@@ -91,12 +99,19 @@ def test_mismatch_alerts_admins_with_receipt_amount_button(env):
     a = asyncio.run(main())
     assert a.receipt_check == "diff:4250"
     assert (a.receipt_amount, a.receipt_match, a.receipt_group) == (4250, False, False)
-    assert [chat for chat, *_ in env.bot.sent] == ADMINS
-    _, text, kb = env.bot.sent[0]
+    admin_messages = [(chat, text, kb) for chat, text, kb in env.bot.sent if chat in ADMINS]
+    assert [chat for chat, *_ in admin_messages] == ADMINS
+    _, text, kb = admin_messages[0]
     assert "В чеке: 4 250 ₽" in text and "в заявке: 7 650 ₽" in text and "Дата в чеке: 06.11.2026" in text
     assert "Мазилина Валерия · октябрь 2026" in text
     assert _buttons(kb) == [f"pact:{a.action_id}:4250:{callback_code('receipt_unknown')}", f"pnay:{a.action_id}"]
     assert env.bot.downloads == 1 and env.calls[0][1] == "image/jpeg"
+    tg_parent = [(chat, text) for chat, text, kb in env.bot.sent if chat not in ADMINS and kb is None]
+    parent_messages, other_channel = (env.max_sent, tg_parent) if parent_addr.startswith("m") else (tg_parent, env.max_sent)
+    assert not other_channel
+    (parent_id, parent_text), = parent_messages
+    assert parent_id == 43485310
+    assert "В чеке: 4 250 ₽ · в заявке: 7 650 ₽" in parent_text and "ждёт подтверждения" in parent_text
 
 
 def test_matching_receipt_is_silent(env):
@@ -110,7 +125,7 @@ def test_matching_receipt_is_silent(env):
 
     a = asyncio.run(main())
     assert a.receipt_check == "ok:7650" and a.receipt_match is True
-    assert env.bot.sent == []
+    assert env.bot.sent == [] and env.max_sent == []
 
 
 def test_receipt_for_several_months_is_compared_with_their_sum(env):
@@ -120,34 +135,51 @@ def test_receipt_for_several_months_is_compared_with_their_sum(env):
     async def main():
         a1 = await _add(env.repo, "2026-09", 3400)
         a2 = await _add(env.repo, "2026-10", 4250)
-        rc.schedule(a1, delay=0)
-        rc.schedule(a2, delay=0)
+        rc.schedule_group([a1, a2], delay=0)
         await _settle()
         return a1, a2
 
     a1, a2 = asyncio.run(main())
     assert a1.receipt_check == "ok:7650:g" and a2.receipt_check == "ok:7650:g"
     assert a1.receipt_group and a1.receipt_amount == 7650 and a1.receipt_match is True
-    assert env.bot.sent == [] and len(env.calls) == 1
+    assert env.bot.sent == [] and env.max_sent == [] and len(env.calls) == 1
 
 
 def test_group_mismatch_alerts_once_without_button(env):
-    env.recog(5000)
+    env.recog(3400)  # Чек совпадает с одним месяцем, но заявка отправлена за оба.
 
     async def main():
         a1 = await _add(env.repo, "2026-09", 3400)
-        a2 = await _add(env.repo, "2026-10", 4250)
-        rc.schedule(a1, delay=0)
-        rc.schedule(a2, delay=0)
+        a2 = await _add(env.repo, "2026-10", 4250, file_id="file-2")
+        rc.schedule_group([a1, a2], delay=0)
         await _settle()
         return a1, a2
 
     a1, a2 = asyncio.run(main())
-    assert a1.receipt_check == "diff:5000:g" and a2.receipt_check == "diff:5000:g"
+    assert a1.receipt_check == "diff:3400:7650:g" and a2.receipt_check == "diff:3400:7650:g"
     assert [chat for chat, *_ in env.bot.sent] == ADMINS          # одно сообщение на администратора, не два
     _, text, kb = env.bot.sent[0]
     assert "в заявках: 7 650 ₽ (3 400 + 4 250)" in text and "сентябрь 2026, октябрь 2026" in text
     assert kb is None
+    (parent_id, parent_text), = env.max_sent
+    assert parent_id == 43485310 and "В чеке: 3 400 ₽ · в заявках: 7 650 ₽" in parent_text
+
+
+def test_separate_submissions_are_not_summed(env):
+    env.recog(4250)
+
+    async def main():
+        first = await _add(env.repo, "2026-09", 3400)
+        second = await _add(env.repo, "2026-10", 4250, parent_addr="m111")
+        rc.schedule(first, delay=0)
+        rc.schedule(second, delay=0)
+        await _settle()
+        return first, second
+
+    first, second = asyncio.run(main())
+    assert first.receipt_check == "diff:4250" and second.receipt_check == "ok:4250"
+    (parent_id, parent_text), = env.max_sent
+    assert parent_id == 43485310 and "в заявке: 3 400 ₽" in parent_text
 
 
 def test_unreadable_receipt_is_marked_and_silent(env):
@@ -161,7 +193,7 @@ def test_unreadable_receipt_is_marked_and_silent(env):
 
     a = asyncio.run(main())
     assert a.receipt_check == "unread" and a.receipt_amount is None and a.receipt_match is None
-    assert env.bot.sent == []
+    assert env.bot.sent == [] and env.max_sent == []
 
 
 def test_decided_request_is_not_checked(env):
@@ -193,15 +225,15 @@ def test_transient_provider_failure_retries_group_once(env, monkeypatch):
     async def main():
         a = await _add(env.repo, "2026-09", 3400)
         b = await _add(env.repo, "2026-10", 4250)
-        rc.schedule(a, delay=0)
-        rc.schedule(a, delay=0)
-        assert len(rc._tasks) == 1
+        rc.schedule_group([a, b], delay=0)
+        rc.schedule_group([a, b], delay=0)
+        assert len(rc._tasks) == 2
         await _settle()
         return a, b
 
     a, b = asyncio.run(main())
     assert len(calls) == 2
-    assert a.receipt_check == b.receipt_check == "diff:5000:g"
+    assert a.receipt_check == b.receipt_check == "diff:5000:7650:g"
     assert [chat for chat, *_ in env.bot.sent] == ADMINS
 
 

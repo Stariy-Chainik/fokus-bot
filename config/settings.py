@@ -29,6 +29,11 @@ class SchedulePilotAccount(BaseModel):
     accept_weekly: bool = False
 
 
+class IndividualLessonPayer(BaseModel):
+    payer_id: str = Field(pattern=r"^STU-[0-9]+$")
+    since: str = Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+
+
 class Settings(BaseSettings):
     bot_token: str = Field(..., alias="BOT_TOKEN")
 
@@ -376,6 +381,10 @@ class Settings(BaseSettings):
     # Личная окончательная цена за целое индивидуальное занятие, в том числе в паре.
     # teacher:student:amount:YYYY-MM-DD; не меняет долю остальных участников и аренду.
     student_lesson_prices: str = Field(default="", alias="STUDENT_LESSON_PRICES")
+
+    individual_lesson_payers: dict[str, IndividualLessonPayer] = Field(
+        default_factory=dict, alias="INDIVIDUAL_LESSON_PAYERS",
+    )
 
     # Постоянная скидка ученика на всё, что ему начисляет школа: посещения, индивидуальные, абонемент.
     # Формат: STU-0191:10:2026-10 — 10 % с октября 2026 (месяц необязателен — за всё время).

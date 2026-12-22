@@ -4,7 +4,10 @@
 запроса за 30 с не создаёт занятия заново (record_create), кнопка в кабинете блокируется на время запроса."""
 import asyncio
 import time
+from dataclasses import replace
 
+import pytest
+from requests.exceptions import Timeout
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -12,7 +15,7 @@ from bot.api import register_teacher_api
 from bot.models import Lesson
 from bot.models.enums import LessonType
 from bot.repositories.base import BaseRepository
-from bot.repositories.lesson_repo import LessonRepository
+from bot.repositories.lesson_repo import LessonRepository, SameDayGroupError
 from tests.fakes import FakeSheetsClient, FakeWorksheet
 from tests.test_admin_api import YM, make_api
 from tests.test_telegram_auth import make_init_data
@@ -49,6 +52,45 @@ def test_concurrent_add_new_gets_distinct_numbers():
     assert {a.lesson_id, b.lesson_id} == {"LES-002440", "LES-002441"}
     assert sorted(r[0] for r in ws.rows) == ["LES-002439", "LES-002440", "LES-002441"]
     BaseRepository._cache.clear(), BaseRepository._locks.clear(), BaseRepository._headers.clear()
+
+
+def _group_lesson(attendees=None):
+    return replace(_lesson(), type=LessonType.GROUP, group_id="GRP-0025", attendees=attendees,
+                   student_1_id=None, student_1_name=None, student_2_id=None, student_2_name=None)
+
+
+def test_concurrent_identical_group_records_write_only_once():
+    ws = _SlowSheet([*HEADERS, "merged_groups"], [])
+    repo = LessonRepository(FakeSheetsClient(ws), "concurrent_group_lessons")
+
+    async def save():
+        return await asyncio.gather(repo.add_new(_group_lesson()), repo.add_new(_group_lesson()),
+                                    return_exceptions=True)
+
+    first, second = asyncio.run(save())
+    assert first.lesson_id == "LES-000001"
+    assert isinstance(second, SameDayGroupError)
+    assert len(ws.rows) == 1
+
+
+def test_group_append_with_lost_reply_is_checked_by_lesson_id():
+    class LostReplySheet(FakeWorksheet):
+        def append_row(self, values, value_input_option=None):
+            super().append_row(values, value_input_option)
+            raise Timeout("reply lost after writing")
+
+    ws = LostReplySheet([*HEADERS, "merged_groups"], [])
+    repo = LessonRepository(FakeSheetsClient(ws), "group_lesson_lost_reply")
+
+    async def save():
+        lesson = await repo.add_new(_group_lesson("STU-1,STU-2"))
+        with pytest.raises(SameDayGroupError):
+            await repo.add_new(_group_lesson("STU-2:60:0,STU-1:60:0"))
+        return lesson
+
+    lesson = asyncio.run(save())
+    assert lesson.lesson_id == "LES-000001"
+    assert len(ws.rows) == 1
 
 
 def test_same_record_request_twice_creates_lessons_once(monkeypatch):
@@ -132,6 +174,25 @@ def test_same_press_sent_twice_is_saved_once(monkeypatch):
     first, second = _post_all(dp, [body, body], concurrent=True)
     assert first[0] == second[0] == 200 and sorted([bool(first[1].get("repeat")), bool(second[1].get("repeat"))]) == [False, True]
     assert len(dp["lesson_repo"].items) == before + 1
+
+
+def test_identical_group_with_new_request_needs_explicit_confirmation(monkeypatch):
+    dp = _api_with_teacher(monkeypatch)
+    before = len(dp["lesson_repo"].items)
+    body = {"kind": "group", "date": f"{YM}-01", "durationMin": 60, "groupId": "GRP-0001",
+            "studentIds": ["STU-0001", "STU-0002"]}
+    second = {**body, "studentIds": ["STU-0002", "STU-0001"]}
+    confirmed = {**second, "requestId": "group-0004", "confirmSameDay": True}
+    first, duplicate, different_duration, accepted, retry = _post_all(dp, [
+        {**body, "requestId": "group-0001"}, {**second, "requestId": "group-0002"},
+        {**body, "requestId": "group-0003", "durationMin": 90}, confirmed, confirmed,
+    ])
+    assert first[0] == different_duration[0] == accepted[0] == retry[0] == 200
+    assert duplicate[0] == 409 and duplicate[1]["error"] == "same_day"
+    assert retry[1]["repeat"] is True and retry[1]["lessons"] == accepted[1]["lessons"]
+    new = dp["lesson_repo"].items[before:]
+    assert [ls.duration_min for ls in new] == [60, 90, 60]
+    assert len({ls.lesson_id for ls in new}) == 3
 
 
 def test_soloist_batch_is_not_saved_partially(monkeypatch):

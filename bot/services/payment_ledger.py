@@ -192,6 +192,11 @@ class StudentMonthLessons:
     """Занятия ученика за месяц (по дате) и отметка оплаты каждого — экран «Занятия» родителя."""
     lessons: list
     marks: dict[str, LessonPaymentMark] = field(default_factory=dict)
+    sponsored_lessons: list = field(default_factory=list)
+
+    @property
+    def billing_lessons(self) -> list:
+        return self.lessons + self.sponsored_lessons
 
     def mark(self, lesson_id: str) -> LessonPaymentMark:
         return self.marks.get(lesson_id, LessonPaymentMark(0, False))
@@ -199,6 +204,7 @@ class StudentMonthLessons:
 
 def mark_student_lessons(
     student_id: str, month_lessons: list, teachers_by_id: dict, payment_rows: list,
+    sponsored_lessons: list | None = None,
 ) -> StudentMonthLessons:
     """Доля ученика в каждом занятии (build_billing_rows) и накопительная отметка оплаты.
 
@@ -206,22 +212,24 @@ def mark_student_lessons(
     ставится, пока хватает оплаченной суммы (любой платёж закрывает самые ранние уроки).
     Занятие педагога, которого нет в справочнике, суммы не получает.
     """
-    from bot.services.billing_service import build_billing_rows, round_month
+    from bot.services.billing_service import build_billing_rows, round_month, rows_for_payers
 
     ordered = sorted(month_lessons, key=lambda ls: ls.date)
+    billing_lessons = ordered + (sponsored_lessons or [])
     paid_by = paid_sums(payment_rows)
     linked_by = paid_lesson_ids(payment_rows)
     amounts: dict[str, int] = {}
     rows = []
-    for ls in ordered:
+    for ls in billing_lessons:
         teacher = teachers_by_id.get(ls.teacher_id)
         if teacher:
             amounts[ls.lesson_id] = 0
-            rows += [row for row in build_billing_rows(ls, teacher) if row.student_id == student_id]
-    for row in round_month(rows):
-        amounts[row.lesson_id] += row.amount
+            rows.extend(build_billing_rows(ls, teacher))
+    for row in rows_for_payers(round_month(rows)):
+        if row.student_id == student_id:
+            amounts[row.lesson_id] += row.amount
     by_teacher: dict[str, list] = {}
-    for ls in ordered:
+    for ls in billing_lessons:
         if amounts.get(ls.lesson_id, 0) > 0:
             by_teacher.setdefault(ls.teacher_id, []).append(ls)
     paid_mark: dict[str, bool] = {}
@@ -234,7 +242,8 @@ def mark_student_lessons(
     return StudentMonthLessons(
         lessons=ordered,
         marks={ls.lesson_id: LessonPaymentMark(amounts.get(ls.lesson_id, 0), paid_mark.get(ls.lesson_id, False))
-               for ls in ordered},
+               for ls in billing_lessons},
+        sponsored_lessons=sponsored_lessons or [],
     )
 
 
@@ -266,7 +275,7 @@ def direct_pay_rows(student_id: str, month_lessons: list, teachers_by_id: dict) 
     """
     from config.settings import settings
     from bot.models.enums import LessonType
-    from bot.services.billing_service import build_billing_rows
+    from bot.services.billing_service import build_billing_rows, rows_for_payers
 
     direct_ids = settings.direct_pay_teacher_id_set
     if not direct_ids:
@@ -276,10 +285,12 @@ def direct_pay_rows(student_id: str, month_lessons: list, teachers_by_id: dict) 
         teacher = teachers_by_id.get(ls.teacher_id)
         if ls.type != LessonType.INDIVIDUAL or ls.teacher_id not in direct_ids or teacher is None:
             continue
-        amount = sum(row.amount for row in build_billing_rows(ls, teacher, include_direct=True)
-                     if row.student_id == student_id)
+        shares = [row.amount for row in rows_for_payers(build_billing_rows(ls, teacher, include_direct=True))
+                  if row.student_id == student_id]
+        if not shares:
+            continue
         by_teacher.setdefault(ls.teacher_id, []).append(
-            DirectPayLesson(ls.lesson_id, ls.date, ls.duration_min, amount))
+            DirectPayLesson(ls.lesson_id, ls.date, ls.duration_min, sum(shares)))
     return [
         DirectPayRow(tid, teachers_by_id[tid].name, sum(item.amount for item in items), items)
         for tid, items in by_teacher.items()

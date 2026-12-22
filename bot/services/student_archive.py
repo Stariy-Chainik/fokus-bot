@@ -94,7 +94,7 @@ async def student_debt(payment_service, student_id: str, since: str | None) -> D
             months_with_lessons.add(ym)
     for ym in sorted(months_with_lessons):
         month = await payment_service.student_lesson_marks(student_id, ym)
-        for ls in month.lessons:
+        for ls in month.billing_lessons:
             m = month.mark(ls.lesson_id)
             if m.amount > 0 and not m.paid and not ls.group_id:
                 debt.ind += m.amount
