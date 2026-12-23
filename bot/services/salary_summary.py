@@ -219,6 +219,13 @@ def _add_lesson(row, ln, ls, teacher, group_names: dict, student_names: dict) ->
         r.rule = "100 % от сбора"
         r.add(SummaryItem(ln.date, label, ls.duration_min, ln.amount, ls.lesson_id))
         return
+    from bot.services.pair_pricing import agreement_for
+    agreement = agreement_for(ls)
+    if agreement is not None and agreement.teacher_rate is not None:
+        r = row(f"ind:pair{agreement.teacher_rate}", "individual", "Пара по договорённости")
+        r.rule = f"{rate_text(agreement.teacher_rate)} по договорённости с парой"
+        r.add(SummaryItem(ln.date, label, ls.duration_min, ln.amount, ls.lesson_id))
+        return
     rule = salary_rule(ls.type, ls.duration_min, teacher, ls.group_id or "", ls.attendees, ls.date)
     if rule.kind == "share":
         r = row(f"rshare:{ls.group_id}", "revenue_share", group_names.get(ls.group_id, label), ls.group_id)

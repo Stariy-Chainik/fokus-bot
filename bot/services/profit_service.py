@@ -222,7 +222,10 @@ def calculate_profit_lesson(
     """С октября 2026 начисление за группу входит в отчёт и при нулевой выручке занятия."""
     income = sum(row.amount for row in build_billing_rows(lesson, teacher))
     rent = lesson_rent(lesson) if income == 0 else 0
-    earned = calc_earned(lesson.type, lesson.duration_min, teacher, lesson.group_id, lesson.attendees, lesson.date)
+    from bot.services.pair_pricing import pair_teacher_pay
+    agreed = pair_teacher_pay(lesson)
+    earned = agreed if agreed is not None else calc_earned(
+        lesson.type, lesson.duration_min, teacher, lesson.group_id, lesson.attendees, lesson.date)
     paid_group = lesson.type == LessonType.GROUP and lesson.date >= "2026-10-01" and earned != 0
     if not (income or rent or paid_group):
         return None

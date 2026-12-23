@@ -225,3 +225,47 @@ def test_anton_polina_pair_new_tariff_keeps_history_and_solo(monkeypatch, teache
     assert lesson_rent(previous) == (800 if rent else 0)
     solo = replace(lesson, student_2_id=None, duration_min=60)
     assert [r.amount for r in build_billing_rows(solo, teacher, include_direct=True)] == [4267]
+
+
+@pytest.fixture
+def pair_rates(monkeypatch):
+    """Ходаков не платит, Ткач — 1100 ₽ за 45 мин: школе 600, педагогу 500 (решение владельца 23.12.2026)."""
+    monkeypatch.setattr(settings, "pair_lesson_rates", "TCH-0001:STU-1:0:STU-2:1100:2026-12-25:500")
+    monkeypatch.setattr(settings, "pair_lesson_prices", "")
+    return _lesson(date="2026-12-25", duration_min=45, student_1_id="STU-1", student_1_name="А",
+                   student_2_id="STU-2", student_2_name="Б")
+
+
+@pytest.mark.parametrize("minutes,paid,salary", [(45, 1100, 500), (90, 2200, 1000), (60, 1467, 667)])
+def test_pair_rates_free_partner_and_fixed_teacher_pay(pair_rates, monkeypatch, minutes, paid, salary):
+    from bot.services.salary_service import compute_salary_lines
+    from bot.services.salary_summary import summarize
+    monkeypatch.setattr(settings, "student_discounts", "STU-2:10")
+    ls = replace(pair_rates, duration_min=minutes, student_1_id="STU-2", student_2_id="STU-1")
+    teacher = _teacher(rate_for_teacher=1400, rate_for_student=2200)
+    rows = round_month(build_billing_rows(ls, teacher))
+    assert {r.student_id: r.amount for r in rows} == {"STU-2": paid}      # у Ходакова строки нет
+    lines = compute_salary_lines(teacher, [ls])
+    assert [ln.amount for ln in lines] == [salary]
+    profit = calculate_profit_lesson(ls, teacher)
+    assert profit is not None and (profit.income, profit.salary) == (paid, salary)
+    [row] = summarize(lines, {ls.lesson_id: ls}, teacher, {}, {})
+    assert row.amount == salary and "по договорённости" in row.rule
+
+
+@pytest.mark.parametrize("changes", [
+    {"date": "2026-12-24"}, {"student_2_id": "STU-3"}, {"student_2_id": None},
+    {"student_3_id": "STU-3"}, {"teacher_id": "TCH-other"}, {"type": LessonType.GROUP},
+])
+def test_pair_rates_do_not_touch_other_lessons(pair_rates, changes):
+    from bot.services.salary_service import compute_salary_lines
+    teacher = _teacher(rate_for_teacher=1400, rate_for_student=2200)
+    ls = replace(pair_rates, **changes)
+    if ls.type == LessonType.INDIVIDUAL:
+        assert sum(r.amount for r in build_billing_rows(ls, teacher)) == 2200
+        assert [ln.amount for ln in compute_salary_lines(teacher, [ls])] == [1400]
+
+
+def test_pair_rates_setting_is_validated(monkeypatch):
+    monkeypatch.setattr(settings, "pair_lesson_rates", "TCH-1:STU-1:0:STU-2:1100:2026-12-25")
+    assert any("PAIR_LESSON_RATES" in e for e in settings.validate_dsl())

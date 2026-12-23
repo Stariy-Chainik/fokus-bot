@@ -305,7 +305,9 @@ def _build_billing_rows(lesson: Lesson, teacher: Teacher, include_direct: bool =
     from bot.services.pair_pricing import agreement_for
     agreement = agreement_for(lesson)
     if agreement is not None:
-        return [_make(sid, sname, agreement.amounts[sid], lesson.duration_min) for sid, sname in participants]
+        # Доля 0 — ученик за урок не платит: в счёт и долги занятие не попадает.
+        return [_make(sid, sname, agreement.amounts[sid], lesson.duration_min)
+                for sid, sname in participants if agreement.amounts[sid] > 0]
 
     n = len(participants)
     rates = [student_rate(lesson.teacher_id, sid, lesson.date, rate_for_student)

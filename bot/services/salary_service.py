@@ -93,6 +93,10 @@ def _full_price_amounts(teacher: Teacher, lessons: list[Lesson]) -> dict[str, in
 def _lesson_pay(ls: Lesson, teacher: Teacher, full_prices: dict[str, int]) -> int:
     if ls.lesson_id in full_prices:
         return full_prices[ls.lesson_id]
+    from bot.services.pair_pricing import pair_teacher_pay
+    agreed = pair_teacher_pay(ls)
+    if agreed is not None:
+        return agreed
     return calc_earned(ls.type, ls.duration_min, teacher, ls.group_id, ls.attendees, ls.date)
 
 

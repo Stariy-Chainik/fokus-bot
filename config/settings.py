@@ -378,6 +378,10 @@ class Settings(BaseSettings):
     # teacher:student1:amount1:student2:amount2:YYYY-MM-DD[:аренда за целый урок]
     pair_lesson_prices: str = Field(default="", alias="PAIR_LESSON_PRICES")
 
+    # Ставки конкретной пары за 45 минут и зарплата педагога за 45 минут, с даты включительно.
+    # teacher:student1:rate1:student2:rate2:YYYY-MM-DD:teacher_rate; доля 0 — ученик не платит.
+    pair_lesson_rates: str = Field(default="", alias="PAIR_LESSON_RATES")
+
     # Личная окончательная цена за целое индивидуальное занятие, в том числе в паре.
     # teacher:student:amount:YYYY-MM-DD; не меняет долю остальных участников и аренду.
     student_lesson_prices: str = Field(default="", alias="STUDENT_LESSON_PRICES")
@@ -642,6 +646,16 @@ class Settings(BaseSettings):
             )
             if not ok:
                 errors.append(f"PAIR_LESSON_PRICES: некорректная запись {chunk!r}")
+
+        for chunk in chunks(self.pair_lesson_rates):
+            parts = [p.strip() for p in chunk.split(":")]
+            ok = (
+                len(parts) == 7 and all(parts)
+                and parts[2].isdigit() and parts[4].isdigit() and parts[6].isdigit()
+                and _valid_iso_date(parts[5])
+            )
+            if not ok:
+                errors.append(f"PAIR_LESSON_RATES: некорректная запись {chunk!r}")
 
         for chunk in chunks(self.student_lesson_prices):
             parts = [p.strip() for p in chunk.split(":")]
